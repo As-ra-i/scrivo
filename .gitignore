@@ -1,0 +1,18 @@
+build/
+dist/
+.venv/
+*.egg-info/
+.eggs/
+__pycache__/
+*.pyc
+.superpowers/
+vendor/Sparkle/
+
+# Agent guidance docs — kept local only (AGENTS.md is the source; CLAUDE.md symlinks to it)
+AGENTS.md
+CLAUDE.md
+
+# Local-only working material
+.bench/
+.context/
+docs/superpowers/
