@@ -165,10 +165,10 @@ class TestPreferences(unittest.TestCase):
             int(kCGEventFlagMaskAlternate | kCGEventFlagMaskShift),
         )
 
-    def test_default_recording_mode_is_toggle(self):
+    def test_default_recording_mode_is_hold(self):
         from scrivo.preferences import Preferences
         prefs = Preferences()
-        self.assertEqual(prefs.recording_mode, "toggle")
+        self.assertEqual(prefs.recording_mode, "hold")
 
     def test_set_recording_mode(self):
         from scrivo.preferences import Preferences
@@ -181,7 +181,7 @@ class TestPreferences(unittest.TestCase):
     def test_default_ptt_hotkey(self):
         from scrivo.preferences import Preferences
         prefs = Preferences()
-        self.assertEqual(prefs.ptt_hotkey_keycode, 0x36)  # Right Command
+        self.assertEqual(prefs.ptt_hotkey_keycode, 0x3D)  # Right Option
         self.assertEqual(prefs.ptt_hotkey_modifiers, 0)
 
     def test_set_ptt_hotkey(self):

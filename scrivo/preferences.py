@@ -20,10 +20,10 @@ _DEFAULTS = {
     "hotkey_modifiers": int(kCGEventFlagMaskAlternate),
     # Recording mode: "toggle" (press to start / press to stop, the default)
     # or "hold" (push-to-talk — hold the key to record, release to transcribe).
-    "recording_mode": "toggle",
+    "recording_mode": "hold",
     # Push-to-talk hotkey, used only when recording_mode == "hold". Defaults to
-    # Right Command (a modifier-only shortcut: keycode 0x36, no extra modifiers).
-    "ptt_hotkey_keycode": 0x36,  # Right Command (kVK_RightCommand)
+    # Right Option (a modifier-only shortcut: keycode 0x3D, no extra modifiers).
+    "ptt_hotkey_keycode": 0x3D,  # Right Option (kVK_RightOption)
     "ptt_hotkey_modifiers": 0,
     "retract_last_dictation_enabled": False,
     "retract_hotkey_keycode": 0x06,  # Z

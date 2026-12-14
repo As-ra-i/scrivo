@@ -1,7 +1,7 @@
 """Menu bar status item and dropdown menu.
 
 The menu stays short: one status line (with the shortcut as its subtitle),
-Settings, Check for Updates and Quit. Holding Option while opening the menu
+Settings and Quit. Holding Option while opening the menu
 also shows the microphone and live memory lines, the way system menu extras
 reveal detail.
 """
@@ -132,13 +132,6 @@ class StatusBarController(NSObject):
         )
         settings_item.setTarget_(self)
         self._menu.addItem_(settings_item)
-
-        # Check for Updates
-        self._update_item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
-            t("menu.check_updates"), "checkForUpdates:", ""
-        )
-        self._update_item.setTarget_(self)
-        self._menu.addItem_(self._update_item)
 
         self._menu.addItem_(NSMenuItem.separatorItem())
 
@@ -274,7 +267,3 @@ class StatusBarController(NSObject):
     @objc.typedSelector(b"v@:@")
     def openSettings_(self, sender):
         self._delegate.openSettings()
-
-    @objc.typedSelector(b"v@:@")
-    def checkForUpdates_(self, sender):
-        self._delegate.checkForUpdates()

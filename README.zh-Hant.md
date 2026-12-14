@@ -1,60 +1,82 @@
-<p align="center">
-  <img src="assets/icon.png" width="128" height="128" alt="Scrivo icon">
-</p>
+<div align="center">
 
-<h1 align="center">Scrivo</h1>
+<img src="assets/icon.png" width="112" height="112" alt="Scrivo icon">
 
-<p align="center">
-  一款 macOS 選單列應用程式,把你的語音轉成文字,並貼到你正在輸入的位置。一切都在你的 Mac 上執行。
-</p>
+# Scrivo
 
-<p align="center">
-  <img src="https://img.shields.io/badge/platform-macOS_26+_(Apple_Silicon)-blue" alt="macOS 26+">
-  <img src="https://img.shields.io/badge/model-Qwen3--ASR--1.7B--8bit-green" alt="Model">
-  <img src="https://img.shields.io/badge/runtime-MLX-orange" alt="MLX">
-  <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT">
-</p>
+**按住按鍵，說話，放開。你說的話會出現在你正在輸入的位置。**<br>
+Mac 選單列上的本機聽寫工具。你說的內容不會離開你的 Mac。
 
-<p align="center">
-  <a href="README.md">English</a> · <a href="README.ko.md">한국어</a> · <a href="README.ja.md">日本語</a> · <a href="README.zh-Hans.md">简体中文</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.de.md">Deutsch</a>
-</p>
+<a href="https://github.com/As-ra-i/scrivo/releases/latest"><img src="https://img.shields.io/badge/Download_for_macOS-0A84FF?style=for-the-badge&logo=apple&logoColor=white" alt="下載 macOS 版" height="36"></a>
 
----
+<sub>macOS 26 或更新版本 · Apple 晶片 (M1 或更新) · 8 GB 或以上記憶體 · 免費開源 (MIT)</sub>
 
-Scrivo 是 shpark 的 [vvrite](https://github.com/shaircast/vvrite) 的分支,以 MIT 授權條款發布。它保留了 vvrite 的核心(透過 MLX 在本機執行 Qwen3-ASR),並新增了以下功能:
+<br><br>
 
-- **修正 M5 Mac 上的問題。** vvrite 的發行版本換用了較舊的 `mlx.metallib`,其中沒有 M5 神經網路加速器的核心,導致轉寫失敗並出現 `Unable to load kernel`。Scrivo 隨附了相符的函式庫。
-- **點擊貼上。** 如果文字無法安全貼上(焦點已移動、沒有文字欄位),Scrivo 會先保留文字,等你在同一視窗中點擊某個欄位時再插入。
-- **更安全的復原上一次聽寫。** 復原快速鍵只有在貼上的文字仍緊鄰在同一欄位的游標之前時才會刪除它,否則不會刪除任何內容。
-- **剪貼簿保持完整。** 貼上後會還原你的剪貼簿,除非你在這段期間拷貝了新的內容。
-- **閒置時釋放記憶體。** 模型(約佔 2 GB 記憶體)可在閒置幾分鐘後卸載,並在你開始說話時重新載入。
-- **重新設計的設定畫面**,其中的「關於」面板會將已安裝的版本與最新發行版本進行比較。
-- **設定不會遺失。** 偏好設定會鏡像儲存到 `~/Library/Application Support/Scrivo/settings-backup.json`,偏好設定檔遺失時會自動還原。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="Scrivo 設定：一般和關於" width="860">
+</picture>
+
+<br>
+
+[English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-Hans.md) · [Español](README.es.md) · [Français](README.fr.md) · [Deutsch](README.de.md)
+
+</div>
 
 ## 運作方式
 
-1. 按下快速鍵(預設為 `Option + Space`)。
-2. 開始說話。畫面上會出現一張小小的錄音卡片。
-3. 再按一次快速鍵停止。
-4. 語音在你的 Mac 上完成轉寫,並貼到目前的文字欄位中。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/scene-dark.png">
+  <img src="docs/images/scene-light.png" alt="按住右 Option 鍵並說話：小小的錄音膠囊上方會以即時字幕顯示你的話。放開：文字會貼到游標處。" width="100%">
+</picture>
 
-比較喜歡按住按鍵說話?在設定中切換到 **按住說話**,說話時按住一個鍵即可,單一輔助鍵(例如右 `⌘`)也行。連按兩下該鍵可免持續錄音,直到你再按一次。
+連按兩下該鍵可免持續錄音，再按一次即可結束。比較喜歡按一下開始的快速鍵，例如 `⌥ Space`？在設定中切換到 **開始與停止**。
 
-## 隱私
+## 為什麼選擇 Scrivo
 
-音訊和文字絕不會離開你的 Mac。Scrivo 只會在首次啟動時從 Hugging Face 下載語音模型,以及向 GitHub 檢查更新時連線(每天一次,可在設定 → 關於中關閉)。
-
-## 系統需求
-
-- 搭載 Apple 晶片、執行 macOS 26 或更新版本的 Mac
-- 語音模型需要約 2.3 GB 的磁碟空間
-- 麥克風權限,以及輔助使用權限(用於全域快速鍵和貼上)
+<table>
+<tr><td width="50%" valign="top"><b>天生注重隱私</b><br>語音辨識透過 MLX 在你的 Mac 上執行。音訊和文字都不會離開它。</td><td width="50%" valign="top"><b>說你的語言</b><br>Qwen3-ASR 可自動偵測並辨識 30 種語言和 22 種中文方言。應用程式已翻譯為 14 種語言。</td></tr>
+<tr><td width="50%" valign="top"><b>絕不貼到錯誤的位置</b><br>如果你說話期間欄位發生了變化，Scrivo 會先保留文字，等你點擊目標位置後再插入。</td><td width="50%" valign="top"><b>安全的復原</b><br>只有上一次聽寫仍緊鄰在游標之前時才會刪除它，否則不會動到任何內容。</td></tr>
+<tr><td width="50%" valign="top"><b>尊重你的剪貼簿</b><br>貼上後會還原你的剪貼簿，除非你在這段期間拷貝了新的內容。</td><td width="50%" valign="top"><b>閒置時很輕量</b><br>模型（約佔 2.5 GB 記憶體）可在閒置幾分鐘後卸載，並在你說話時重新載入。</td></tr>
+</table>
 
 ## 安裝
 
-從 [Releases](https://github.com/As-ra-i/scrivo/releases) 下載最新的 `Scrivo.dmg`,將 Scrivo 拖到「應用程式」中。首次啟動時,一個簡短的設定精靈會引導你完成權限、快速鍵和模型下載。
+1. 從 [Releases](https://github.com/As-ra-i/scrivo/releases/latest) 下載 `Scrivo.dmg`，將 Scrivo 拖到「應用程式」中。
+2. 打開它。簡短的設定精靈會請求麥克風和輔助使用權限，並下載語音模型（約 2.3 GB，僅一次）。
+3. 按住 右 ⌥ 並說話。
 
-### 從原始碼執行
+**系統需求：** 搭載 Apple 晶片 (M1 或更新)、執行 macOS 26 或更新版本的 Mac，以及 8 GB 或以上統一記憶體。轉寫時 Scrivo 約使用 4 GB 記憶體，語音模型約佔用 2.3 GB 磁碟空間。
+
+Scrivo 只會在下載該模型 (Hugging Face) 和每天一次向 GitHub 檢查更新時連線，檢查更新可在 設定 → 關於 中關閉。
+
+## 快速鍵
+
+| 動作 | 預設 |
+|---|---|
+| 按住時錄音 | 按住 `右 ⌥` |
+| 免持錄音 | 連按兩下 `右 ⌥`，再按一次結束 |
+| 再次貼上上一次聽寫 | 輕點 `右 ⌥` |
+| 取消錄音 | `Esc` |
+| 刪除上一次聽寫（預設關閉） | `⌥ ⇧ Z` |
+
+所有快速鍵都可在 設定 → 一般 中更改。
+
+<details>
+<summary><b>與 vvrite 的不同之處</b></summary>
+
+Scrivo 是 shpark 的 [vvrite](https://github.com/shaircast/vvrite) (MIT) 的分支。在此基礎上：
+
+- 修正了 M5 Mac 上的轉寫（vvrite 的發行版本附帶的 `mlx.metallib` 缺少 M5 核心，導致 `Unable to load kernel` 錯誤）。
+- 點擊貼上被保留的文字、更安全的復原、剪貼簿保護、閒置時卸載模型。
+- 重新設計的設定畫面，在「關於」中加入版本檢查，並把設定備份到 `~/Library/Application Support/Scrivo/settings-backup.json`。
+- 預設使用 右 ⌥ 的 **按住說話**。
+
+</details>
+
+<details>
+<summary><b>從原始碼建置</b></summary>
 
 ```bash
 git clone https://github.com/As-ra-i/scrivo.git
@@ -64,39 +86,14 @@ uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python -m scrivo
 ```
 
-### 建置應用程式
+- `./scripts/build_local.sh --install` 會建置一個不含更新程式的本機應用程式並安裝到 `/Applications`。它使用鑰匙圈中的第一個程式碼簽署憑證（或 `SIGN_IDENTITY`）簽署，因此重新建置後權限仍會保留。
+- `./scripts/build.sh` 是發行建置（Sparkle、簽署、公證、DMG）。它需要 `DEVELOPER_ID`、`notarytool` 設定檔 (`NOTARY_PROFILE`) 和 Sparkle EdDSA 金鑰；設定 `SPARKLE_GENERATE_APPCAST=1` 後還會產生 `appcast.xml`。
 
-- `./scripts/build_local.sh --install` 會建置一個不含更新程式的本機版本,並安裝到 `/Applications`(先前的版本會保留為 `Scrivo-previous.app`)。它使用鑰匙圈中的第一個程式碼簽署憑證(或 `SIGN_IDENTITY`)簽署,因此重新建置後 macOS 仍會保留已授予的權限。
-- `./scripts/build.sh` 是發行建置:它會嵌入 Sparkle、簽署、公證、裝訂,並建立 DMG。這需要 Developer ID Application 憑證(`DEVELOPER_ID`)、`notarytool` 設定檔(`NOTARY_PROFILE`)和 Sparkle EdDSA 金鑰(先執行 `./scripts/prepare_sparkle.sh`,再執行 `vendor/Sparkle/bin/generate_keys --account scrivo-as-ra-i`)。設定 `SPARKLE_GENERATE_APPCAST=1` 後,還會為 GitHub 發行版本產生 `appcast.xml`。
+技術堆疊: PyObjC (AppKit, Quartz)、建立在 [mlx-audio](https://github.com/Blaizzy/mlx-audio) 上的 [Qwen3-ASR-1.7B-8bit](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit)、sounddevice 和 miniaudio、Sparkle 2、PyInstaller。
 
-## 使用方式
-
-| 動作 | 快速鍵 |
-|---|---|
-| 開始 / 停止錄音(開始與停止模式) | `Option + Space`(可設定) |
-| 按住說話(按住說話 模式) | 按住 `Right ⌘`(可設定) |
-| 免持續錄音(按住說話 模式) | 連按兩下,再按一次結束 |
-| 取消錄音 | `Escape` |
-| 復原上一次聽寫(預設關閉) | `Option + Shift + Z`(可設定) |
-| 設定 | 選單列圖示 → 設定 |
-
-## 語言
-
-Scrivo 使用 [`mlx-community/Qwen3-ASR-1.7B-8bit`](https://huggingface.co/mlx-community/Qwen3-ASR-1.7B-8bit),這是 [`Qwen/Qwen3-ASR-1.7B`](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) 的 MLX 轉換版本。根據 Qwen 的模型卡,它可辨識 30 種語言和 22 種中文方言,包括韓語、英語、日語、中文、粵語、法語、德語和西班牙語。辨識語言預設自動判斷。應用程式本身已翻譯為 14 種語言。
-
-## 技術堆疊
-
-| 元件 | 技術 |
-|---|---|
-| 介面 | PyObjC (AppKit, Quartz) |
-| 語音模型 | Qwen3-ASR-1.7B-8bit |
-| 推論 | 在 Apple 晶片 GPU 上執行的 mlx-audio |
-| 音訊 | sounddevice, miniaudio |
-| 更新 | Sparkle 2 |
-| 封裝 | PyInstaller |
+</details>
 
 ## 授權條款
 
 MIT。參見 [LICENSE](LICENSE)。Copyright (c) 2026 shpark (original vvrite) and As-ra-i.
-
-語音模型 Qwen3-ASR-1.7B 採用 Apache 2.0 授權。Sparkle 採用其自有的類 MIT 授權。
+Qwen3-ASR-1.7B 模型採用 Apache 2.0 授權。Sparkle 採用其自有的類 MIT 授權。
