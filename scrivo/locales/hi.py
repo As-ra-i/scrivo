@@ -198,6 +198,12 @@ strings = {
         "settings": "सेटिंग…",
         "check_updates": "अपडेट जाँचें…",
         "quit": "Scrivo बंद करें",
+        "recent": {
+            "title": "हाल के डिक्टेशन",
+            "select_to_copy": "कॉपी करने के लिए चुनें",
+            "empty": "अभी कोई डिक्टेशन नहीं",
+            "clear": "इतिहास साफ़ करें",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "लिखा जा रहा है…",
+        "focus_hint": "इनपुट फ़ील्ड चुनें",
+        "copy": "कॉपी",
+        "close": "बंद करें",
+        "click_to_paste": "पेस्ट करने के लिए फ़ील्ड पर क्लिक करें  {seconds} से.",
+        "tap_to_retry": "फिर से कोशिश के लिए {hotkey} दबाएँ",
+        "copy_from_recent": "हाल के डिक्टेशन से कॉपी करें",
     },
     "widgets": {
         "press_shortcut": "शॉर्टकट टाइप करें",
         "record_hint": "नया शॉर्टकट रिकॉर्ड करने के लिए क्लिक करें",
         "key_left": "बायाँ {symbol}",
         "key_right": "दायाँ {symbol}",
+        "already_in_use": "पहले से उपयोग में",
     },
 }

@@ -3,7 +3,7 @@ import AppKit as A
 from Foundation import NSAttributedString
 
 from scrivo.clipboard import copy_text
-from scrivo.recovery import wording
+from scrivo.locales import t
 
 
 class Caption:
@@ -31,19 +31,26 @@ class Caption:
         self.hint.setFrame_(A.NSMakeRect(16, 15, 222, 18))
         root.addSubview_(self.hint)
         self.controls = [self.hint]
-        self.focus_hint = A.NSTextField.labelWithString_(wording(
-            "입력 위치를 선택해 주세요", "Select an input field"))
+        self.focus_hint = A.NSTextField.labelWithString_(t("overlay.focus_hint"))
         self.focus_hint.setFont_(A.NSFont.systemFontOfSize_weight_(12, A.NSFontWeightMedium))
         self.focus_hint.setAlignment_(A.NSTextAlignmentCenter)
         self.focus_hint.setHidden_(True)
         root.addSubview_(self.focus_hint)
         self.needs_focus = False
-        for title, action, x in [(wording("복사", "Copy"), "copyHeld:", 242),
-                                 (wording("닫기", "Close"), "closeHeld:", 298)]:
+        right = 354
+        buttons = []
+        for title, action in [(t("overlay.close"), "closeHeld:"),
+                              (t("overlay.copy"), "copyHeld:")]:
             button = A.NSButton.buttonWithTitle_target_action_(title, owner, action)
-            button.setFrame_(A.NSMakeRect(x, 9, 56, 30))
+            button.sizeToFit()
+            btn_w = max(56, int(button.frame().size.width) + 4)
+            right -= btn_w
+            button.setFrame_(A.NSMakeRect(right, 9, btn_w, 30))
+            right -= 4
             root.addSubview_(button)
-            self.controls.append(button)
+            buttons.append(button)
+        self.hint.setFrame_(A.NSMakeRect(16, 15, max(80, right - 20), 18))
+        self.controls.extend(reversed(buttons))
         self.text = ""
 
     def hide(self):

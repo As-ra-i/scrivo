@@ -198,6 +198,12 @@ strings = {
         "settings": "설정…",
         "check_updates": "업데이트 확인…",
         "quit": "Scrivo 종료",
+        "recent": {
+            "title": "최근 전사",
+            "select_to_copy": "선택하면 복사됩니다",
+            "empty": "최근 전사가 없습니다",
+            "clear": "기록 비우기",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "변환 중…",
+        "focus_hint": "입력 위치를 선택해 주세요",
+        "copy": "복사",
+        "close": "닫기",
+        "click_to_paste": "입력칸 클릭 시 자동 입력  {seconds}초",
+        "tap_to_retry": "{hotkey} 한 번 눌러 다시 입력",
+        "copy_from_recent": "최근 전사에서 복사 가능",
     },
     "widgets": {
         "press_shortcut": "단축키 입력",
         "record_hint": "눌러서 새 단축키 입력",
         "key_left": "왼쪽 {symbol}",
         "key_right": "오른쪽 {symbol}",
+        "already_in_use": "이미 사용 중",
     },
 }

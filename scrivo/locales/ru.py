@@ -198,6 +198,12 @@ strings = {
         "settings": "Настройки…",
         "check_updates": "Проверить обновления…",
         "quit": "Завершить Scrivo",
+        "recent": {
+            "title": "Недавние диктовки",
+            "select_to_copy": "Нажмите, чтобы скопировать",
+            "empty": "Диктовок пока нет",
+            "clear": "Очистить историю",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "Расшифровка…",
+        "focus_hint": "Выберите поле ввода",
+        "copy": "Копировать",
+        "close": "Закрыть",
+        "click_to_paste": "Щёлкните поле для вставки  {seconds} с",
+        "tap_to_retry": "Нажмите {hotkey} для повтора",
+        "copy_from_recent": "Копировать из «Недавние диктовки»",
     },
     "widgets": {
         "press_shortcut": "Введите сочетание",
         "record_hint": "Нажмите, чтобы записать новое сочетание клавиш",
         "key_left": "{symbol} слева",
         "key_right": "{symbol} справа",
+        "already_in_use": "Уже используется",
     },
 }

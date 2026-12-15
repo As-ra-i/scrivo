@@ -198,6 +198,12 @@ strings = {
         "settings": "设置…",
         "check_updates": "检查更新…",
         "quit": "退出 Scrivo",
+        "recent": {
+            "title": "最近的听写",
+            "select_to_copy": "点按即可复制",
+            "empty": "暂无听写记录",
+            "clear": "清除历史记录",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "正在转写…",
+        "focus_hint": "请选择输入框",
+        "copy": "复制",
+        "close": "关闭",
+        "click_to_paste": "点按输入框以粘贴  {seconds} 秒",
+        "tap_to_retry": "轻按 {hotkey} 重试",
+        "copy_from_recent": "可在“最近的听写”中复制",
     },
     "widgets": {
         "press_shortcut": "输入快捷键",
         "record_hint": "点按以录制新的快捷键",
         "key_left": "左 {symbol}",
         "key_right": "右 {symbol}",
+        "already_in_use": "已被占用",
     },
 }

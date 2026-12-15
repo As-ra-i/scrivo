@@ -5,7 +5,6 @@ grouped cards (see scrivo.form). The window resizes to fit the selected pane.
 """
 
 import objc
-from scrivo.recovery import wording
 from scrivo.preferences import CLICK_PASTE_OPTIONS
 import ApplicationServices
 import AVFoundation

@@ -198,6 +198,12 @@ strings = {
         "settings": "الإعدادات…",
         "check_updates": "التحقق من وجود تحديثات…",
         "quit": "إنهاء Scrivo",
+        "recent": {
+            "title": "عمليات الإملاء الأخيرة",
+            "select_to_copy": "اختر للنسخ",
+            "empty": "لا توجد عمليات إملاء بعد",
+            "clear": "مسح السجل",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "جارٍ تحويل الكلام إلى نص…",
+        "focus_hint": "اختر حقل إدخال",
+        "copy": "نسخ",
+        "close": "إغلاق",
+        "click_to_paste": "انقر على حقل للصق  {seconds} ث",
+        "tap_to_retry": "اضغط {hotkey} لإعادة المحاولة",
+        "copy_from_recent": "انسخ من عمليات الإملاء الأخيرة",
     },
     "widgets": {
         "press_shortcut": "اكتب الاختصار",
         "record_hint": "انقر لتسجيل اختصار جديد",
         "key_left": "{symbol} الأيسر",
         "key_right": "{symbol} الأيمن",
+        "already_in_use": "مُستخدم بالفعل",
     },
 }

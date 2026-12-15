@@ -27,7 +27,7 @@ from scrivo.locales import t
 from scrivo.preferences import Preferences
 from scrivo.status_bar import StatusBarController
 from scrivo.hotkey import HotkeyManager
-from scrivo.recovery import PendingClick, RecentMenu, RecordingFocus, capture, select_for_retract, wording
+from scrivo.recovery import PendingClick, RecentMenu, RecordingFocus, capture, select_for_retract
 from scrivo.widgets import format_shortcut
 from scrivo.overlay import OverlayController
 from scrivo.onboarding import OnboardingWindowController
@@ -659,15 +659,14 @@ class AppDelegate(NSObject):
             return
         if pending is not None and pending.active():
             seconds = math.ceil(pending.deadline - time.monotonic())
-            hint = wording(f"입력칸 클릭 시 자동 입력  {seconds}초",
-                           f"Click a field to paste  {seconds}s")
+            hint = t("overlay.click_to_paste", seconds=seconds)
         else:
             self._cancel_pending()
             if self._prefs.recording_mode == "hold":
                 key = format_shortcut(self._prefs.ptt_hotkey_keycode, self._prefs.ptt_hotkey_modifiers)
-                hint = wording(f"{key} 한 번 눌러 다시 입력", f"Tap {key} to retry")
+                hint = t("overlay.tap_to_retry", hotkey=key)
             else:
-                hint = wording("최근 전사에서 복사 가능", "Copy from Recent dictations")
+                hint = t("overlay.copy_from_recent")
         self._overlay._caption.hint.setStringValue_(hint)
 
     def _log_timing(self, stopped_at, started, model_wait_ms, transcribed, capture):

@@ -198,6 +198,12 @@ strings = {
         "settings": "設定…",
         "check_updates": "檢查更新…",
         "quit": "結束 Scrivo",
+        "recent": {
+            "title": "最近的聽寫",
+            "select_to_copy": "點按即可複製",
+            "empty": "尚無聽寫記錄",
+            "clear": "清除記錄",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "正在轉寫…",
+        "focus_hint": "請選擇輸入欄",
+        "copy": "複製",
+        "close": "關閉",
+        "click_to_paste": "點按輸入欄以貼上  {seconds} 秒",
+        "tap_to_retry": "輕按 {hotkey} 重試",
+        "copy_from_recent": "可從「最近的聽寫」複製",
     },
     "widgets": {
         "press_shortcut": "輸入快速鍵",
         "record_hint": "點按以錄製新的快速鍵",
         "key_left": "左 {symbol}",
         "key_right": "右 {symbol}",
+        "already_in_use": "已被使用",
     },
 }

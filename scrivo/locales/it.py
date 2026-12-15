@@ -198,6 +198,12 @@ strings = {
         "settings": "Impostazioni…",
         "check_updates": "Controlla aggiornamenti…",
         "quit": "Esci da Scrivo",
+        "recent": {
+            "title": "Dettature recenti",
+            "select_to_copy": "Seleziona per copiare",
+            "empty": "Nessuna dettatura",
+            "clear": "Cancella cronologia",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "Trascrizione…",
+        "focus_hint": "Seleziona un campo di testo",
+        "copy": "Copia",
+        "close": "Chiudi",
+        "click_to_paste": "Fai clic su un campo per incollare  {seconds} s",
+        "tap_to_retry": "Premi {hotkey} per riprovare",
+        "copy_from_recent": "Copia da Dettature recenti",
     },
     "widgets": {
         "press_shortcut": "Digita la scorciatoia",
         "record_hint": "Fai clic per registrare una nuova scorciatoia",
         "key_left": "{symbol} sinistro",
         "key_right": "{symbol} destro",
+        "already_in_use": "Già in uso",
     },
 }

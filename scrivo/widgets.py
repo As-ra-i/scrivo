@@ -413,8 +413,7 @@ class ShortcutField(NSTextField):
             return
 
         if (keycode, cg_flags) == (0x09, kCGEventFlagMaskCommand):
-            from scrivo.recovery import wording
-            self.setStringValue_(wording("이미 사용 중", "Already in use"))
+            self.setStringValue_(t("widgets.already_in_use"))
             return
 
         setattr(self._prefs, self._keycode_key, keycode)

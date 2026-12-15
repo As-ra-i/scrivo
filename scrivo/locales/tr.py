@@ -198,6 +198,12 @@ strings = {
         "settings": "Ayarlar…",
         "check_updates": "Güncellemeleri Denetle…",
         "quit": "Scrivo'dan Çık",
+        "recent": {
+            "title": "Son dikteler",
+            "select_to_copy": "Kopyalamak için seçin",
+            "empty": "Henüz dikte yok",
+            "clear": "Geçmişi temizle",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "Metne dönüştürülüyor…",
+        "focus_hint": "Bir metin alanı seçin",
+        "copy": "Kopyala",
+        "close": "Kapat",
+        "click_to_paste": "Yapıştırmak için bir alana tıklayın  {seconds} sn",
+        "tap_to_retry": "Yeniden denemek için {hotkey} tuşuna basın",
+        "copy_from_recent": "Son dikteler menüsünden kopyalayın",
     },
     "widgets": {
         "press_shortcut": "Kısayolu Yazın",
         "record_hint": "Yeni kısayol kaydetmek için tıklayın",
         "key_left": "Sol {symbol}",
         "key_right": "Sağ {symbol}",
+        "already_in_use": "Zaten kullanımda",
     },
 }

@@ -10,11 +10,7 @@ from AppKit import NSMenu, NSMenuItem, NSObject, NSWorkspace
 import Quartz
 
 from scrivo.clipboard import copy_text
-from scrivo.locales import get_locale
-
-
-def wording(ko, en):
-    return ko if get_locale() == "ko" else en
+from scrivo.locales import t
 
 
 def _read(element, key):
@@ -248,7 +244,7 @@ class RecentMenu(NSObject):
         self.on_copy = None
         self.sub = NSMenu.alloc().init()
         self.sub.setDelegate_(self)
-        title = wording("최근 전사", "Recent dictations")
+        title = t("menu.recent.title")
         item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
         item.setSubmenu_(self.sub)
         index = menu.indexOfItemWithTarget_andAction_(menu.delegate(), "openSettings:")
@@ -257,8 +253,7 @@ class RecentMenu(NSObject):
 
     def menuNeedsUpdate_(self, menu):
         menu.removeAllItems()
-        note = wording("선택하면 복사됩니다", "Select to copy") if self.entries else wording(
-            "최근 전사가 없습니다", "No dictations yet")
+        note = t("menu.recent.select_to_copy") if self.entries else t("menu.recent.empty")
         menu.addItemWithTitle_action_keyEquivalent_(note, None, "")
         for text in self.entries.copy():
             line = " ".join(text.split())
@@ -269,7 +264,7 @@ class RecentMenu(NSObject):
         if self.entries:
             menu.addItem_(NSMenuItem.separatorItem())
             clear = menu.addItemWithTitle_action_keyEquivalent_(
-                wording("기록 비우기", "Clear history"), "clearEntries:", "")
+                t("menu.recent.clear"), "clearEntries:", "")
             clear.setTarget_(self)
 
     def copyEntry_(self, sender):

@@ -198,6 +198,12 @@ strings = {
         "settings": "設定…",
         "check_updates": "アップデートを確認…",
         "quit": "Scrivoを終了",
+        "recent": {
+            "title": "最近の音声入力",
+            "select_to_copy": "選択してコピー",
+            "empty": "音声入力の履歴はありません",
+            "clear": "履歴を消去",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "文字起こし中…",
+        "focus_hint": "入力欄を選択してください",
+        "copy": "コピー",
+        "close": "閉じる",
+        "click_to_paste": "入力欄をクリックして貼り付け  {seconds}秒",
+        "tap_to_retry": "{hotkey} を1回押して再入力",
+        "copy_from_recent": "最近の音声入力からコピー可能",
     },
     "widgets": {
         "press_shortcut": "ショートカットを入力",
         "record_hint": "クリックして新しいショートカットを記録",
         "key_left": "左の {symbol}",
         "key_right": "右の {symbol}",
+        "already_in_use": "使用中です",
     },
 }

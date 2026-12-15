@@ -198,6 +198,12 @@ strings = {
         "settings": "Ajustes…",
         "check_updates": "Buscar actualizaciones…",
         "quit": "Salir de Scrivo",
+        "recent": {
+            "title": "Dictados recientes",
+            "select_to_copy": "Selecciona para copiar",
+            "empty": "Aún no hay dictados",
+            "clear": "Borrar historial",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "Transcribiendo…",
+        "focus_hint": "Selecciona un campo de texto",
+        "copy": "Copiar",
+        "close": "Cerrar",
+        "click_to_paste": "Haz clic en un campo para pegar  {seconds} s",
+        "tap_to_retry": "Pulsa {hotkey} para reintentar",
+        "copy_from_recent": "Copiar desde Dictados recientes",
     },
     "widgets": {
         "press_shortcut": "Escribe el atajo",
         "record_hint": "Haz clic para grabar un atajo nuevo",
         "key_left": "{symbol} izquierda",
         "key_right": "{symbol} derecha",
+        "already_in_use": "Ya está en uso",
     },
 }

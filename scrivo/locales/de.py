@@ -198,6 +198,12 @@ strings = {
         "settings": "Einstellungen…",
         "check_updates": "Nach Updates suchen…",
         "quit": "Scrivo beenden",
+        "recent": {
+            "title": "Letzte Diktate",
+            "select_to_copy": "Zum Kopieren auswählen",
+            "empty": "Noch keine Diktate",
+            "clear": "Verlauf löschen",
+        },
     },
     "alerts": {
         "permissions_required": {
@@ -212,11 +218,18 @@ strings = {
     },
     "overlay": {
         "transcribing": "Wird transkribiert…",
+        "focus_hint": "Eingabefeld auswählen",
+        "copy": "Kopieren",
+        "close": "Schließen",
+        "click_to_paste": "Feld anklicken zum Einfügen  {seconds} s",
+        "tap_to_retry": "{hotkey} drücken zum Wiederholen",
+        "copy_from_recent": "Aus „Letzte Diktate“ kopieren",
     },
     "widgets": {
         "press_shortcut": "Kurzbefehl eingeben",
         "record_hint": "Klicken, um einen neuen Kurzbefehl aufzunehmen",
         "key_left": "{symbol} links",
         "key_right": "{symbol} rechts",
+        "already_in_use": "Bereits belegt",
     },
 }
