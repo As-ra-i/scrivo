@@ -9,12 +9,16 @@ import numpy as np
 from AppKit import NSData, NSSound
 
 SYSTEM_SOUNDS_DIR = "/System/Library/Sounds"
-CUES = {"Scrivo Rise": (440, 659.255), "Scrivo Fall": (587.33, 392)}
+CUES = {
+    "Scrivo Rise": (440, 659.255),
+    "Scrivo Fall": (659.255, 440),
+    "Classic Fall": (587.33, 392),
+}
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=len(CUES))
 def cue_data(name):
-    """Two overlapping, softly struck notes with zero-valued endpoints."""
+    """Render the cue with a soft attack and silent endpoints."""
     rate = 44100
     gap = int(rate * 0.066)
     t = np.arange(int(rate * 0.156)) / rate
@@ -24,8 +28,15 @@ def cue_data(name):
     for index, hz in enumerate(CUES[name]):
         phase = 2 * np.pi * hz * t
         note = np.sin(phase) + 0.11 * np.sin(phase * 2) + 0.04 * np.sin(phase * 3)
+        samples = envelope * note
+        if name == "Scrivo Fall" and index == 0:
+            # Finish E before A starts. Keep the attack and ease the last
+            # 40 ms to silence so the two notes meet without a click.
+            samples = samples[:gap]
+            fade = np.clip((t[:gap] - 0.026) / (t[gap - 1] - 0.026), 0, 1)
+            samples *= np.cos(fade * np.pi / 2) ** 2
         start = index * gap
-        signal[start:start + len(t)] += envelope * note * (0.8 if index == 0 else 1)
+        signal[start:start + len(samples)] += samples * (0.8 if index == 0 else 1)
     data = io.BytesIO()
     with wave.open(data, "wb") as out:
         out.setparams((1, 2, rate, 0, "NONE", ""))

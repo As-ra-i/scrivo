@@ -48,7 +48,29 @@ class TestPlay(unittest.TestCase):
             sound = NSSound.alloc().initWithData_(NSData.dataWithBytes_length_(raw, len(raw)))
             self.assertAlmostEqual(sound.duration(), 0.222, places=3)
             self.assertEqual(raw[-2:], bytes(2))
-        self.assertNotEqual(cue_data("Scrivo Rise"), cue_data("Scrivo Fall"))
+        self.assertEqual(len({cue_data(name) for name in CUES}), len(CUES))
+
+    def test_stop_reverses_the_opening_without_overlapping_notes(self):
+        import io
+        import wave
+        import numpy as np
+        from scrivo.sounds import cue_data
+
+        def pitch(samples, rate):
+            spectrum = np.fft.rfft(samples * np.hanning(len(samples)), n=rate)
+            return np.argmax(np.abs(spectrum))
+
+        for name, expected in [("Scrivo Rise", (440, 659)),
+                               ("Scrivo Fall", (659, 440)),
+                               ("Classic Fall", (587, 392))]:
+            with self.subTest(name=name), wave.open(io.BytesIO(cue_data(name))) as wav:
+                rate = wav.getframerate()
+                pcm = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+                split = rate * 66 // 1000
+                self.assertEqual((pitch(pcm[:split], rate), pitch(pcm[split:], rate)), expected)
+                if name == "Scrivo Fall":
+                    # The first note should already be quiet in its last 2 ms.
+                    self.assertLess(np.max(np.abs(pcm[split - rate // 500:split])), 16)
 
     @patch("scrivo.sounds.NSSound")
     def test_play_system_sound_with_volume(self, mock_nssound):
