@@ -101,6 +101,9 @@ class PhysicalGlass:
         Backdrop = _lookup("CABackdropLayer")
         CAFilter = _lookup("CAFilter")
         self.backdrop = Backdrop.layer()
+        # The pixels under this floating panel belong to other windows.
+        # Let WindowServer re-sample them even when our own layers are still.
+        self.backdrop.setWindowServerAware_(True)
         self.backdrop.setFrame_(NSMakeRect(0, 0, width, height))
         self.backdrop.setValue_forKey_(1.0, "scale")  # sample at full resolution
         mask = CAShapeLayer.layer()
@@ -144,7 +147,8 @@ class PhysicalGlass:
 
 
 def physical_glass_available():
-    if _lookup("CABackdropLayer") is None or _lookup("CAFilter") is None:
+    backdrop = _lookup("CABackdropLayer")
+    if not hasattr(backdrop, "setWindowServerAware_") or _lookup("CAFilter") is None:
         return False
     try:
         import numpy  # noqa: F401
@@ -195,7 +199,7 @@ class OverlayController(NSObject):
         self._panel.setLevel_(NSFloatingWindowLevel)
         self._panel.setOpaque_(False)
         self._panel.setBackgroundColor_(NSColor.clearColor())
-        self._panel.setHasShadow_(True)  # glass path turns this off below
+        self._panel.setHasShadow_(True)
         self._panel.setIgnoresMouseEvents_(True)
         self._panel.setCollectionBehavior_(
             (1 << 1)  # NSWindowCollectionBehaviorMoveToActiveSpace
@@ -210,6 +214,9 @@ class OverlayController(NSObject):
         native = _lookup("NSGlassEffectView")
         if physical_glass_available():
             self._uses_glass = True
+            # Keep the backdrop live during pauses and static status messages.
+            if hasattr(self._panel, "_setShouldAutoFlattenLayerTree_"):
+                self._panel._setShouldAutoFlattenLayerTree_(False)
             root = self._panel.contentView()
             root.setWantsLayer_(True)
             self._glass = PhysicalGlass(root.layer(), W, H, CORNER_RADIUS)

@@ -109,6 +109,9 @@ class TestOverlayBackground(unittest.TestCase):
         self.assertEqual(names[:3], ["CABackdropLayer", "CALayer", "CALayer"])
         self.assertIsNotNone(glass_layer_contents(oc._glass.tint))
         glass = oc._glass
+        self.assertTrue(glass.backdrop.windowServerAware())
+        if hasattr(oc._panel, "_shouldAutoFlattenLayerTree"):
+            self.assertFalse(oc._panel._shouldAutoFlattenLayerTree())
         self.assertEqual(glass.backdrop.valueForKey_("scale"), 1.0)
         f = glass.backdrop.filters()[1]
         self.assertEqual(str(f.type()), "displacementMap")
@@ -128,6 +131,12 @@ class TestOverlayBackground(unittest.TestCase):
             oc._panel.setAppearance_(overlay.NSAppearance.appearanceNamed_(appearance))
             oc._sync_ink()
             self.assertEqual(oc._dark_ink, dark)
+
+    def test_backdrop_without_cross_window_sampling_uses_fallback(self):
+        lookup = overlay._lookup
+        with patch.object(overlay, "_lookup",
+                          side_effect=lambda name: object if name == "CABackdropLayer" else lookup(name)):
+            self.assertFalse(overlay.physical_glass_available())
 
     def test_maps_follow_backing_scale(self):
         if not overlay.physical_glass_available():
