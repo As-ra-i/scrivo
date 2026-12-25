@@ -1,9 +1,7 @@
 """Menu bar status item and dropdown menu.
 
-The menu stays short: one status line (with the shortcut as its subtitle),
-Settings and Quit. Holding Option while opening the menu
-also shows the microphone and live memory lines, the way system menu extras
-reveal detail.
+Keep dictation and a microphone check accessible if a global shortcut
+can't start. Holding Option reveals device and memory details.
 """
 
 import objc
@@ -24,10 +22,14 @@ from AppKit import (
 )
 from Foundation import NSRunLoop, NSDefaultRunLoopMode
 
+from scrivo import IS_BETA
 from scrivo.locales import t
+from scrivo.audio_devices import selected_name
+from scrivo.permissions import label
 from scrivo.widgets import format_shortcut, active_shortcut
 
 _READY_STATES = {"ready", "idle", "recording", "transcribing"}
+_OFFER_DEFAULT = {"no_signal", "no_sound", "quiet", "start_error", "disconnected"}
 
 # Bar heights of the app icon: the spoken name "Scrivo", reduced to seven bars.
 BRAND_WAVEFORM = (0.58, 0.32, 0.62, 1.0, 0.46, 0.81, 0.59)
@@ -74,9 +76,13 @@ class StatusBarController(NSObject):
         self._delegate = delegate
         self._recording = False
         self._status_key = "ready"
+        self._input_issue = None
+        self._using_default = False
+        self._actual_input = None
         self._hotkey_str = ""
         # Refreshes the memory line once a second while the menu is open.
         self._memory_timer = None
+        self._suggestion_menu = None
         self._setup()
         return self
 
@@ -96,6 +102,7 @@ class StatusBarController(NSObject):
         )
         self._status_menu_item.setEnabled_(False)
         self._menu.addItem_(self._status_menu_item)
+        self._switch_input = self._action("switch_default", "useDefault:")
 
         prefs = self._delegate._prefs
         self._hotkey_str = format_shortcut(*active_shortcut(prefs))
@@ -113,6 +120,7 @@ class StatusBarController(NSObject):
         )
         self._mic_item.setEnabled_(False)
         self._menu.addItem_(self._mic_item)
+        self.setMicDisplay_(selected_name(prefs.mic_device))
 
         # Live memory: app footprint and the model's share, refreshed while
         # the menu is open (see menuWillOpen_).
@@ -122,6 +130,13 @@ class StatusBarController(NSObject):
         self._memory_item.setEnabled_(False)
         self._menu.addItem_(self._memory_item)
         self._set_details_visible(False)
+        self._test = self._action("test", "testMic:")
+        self._pause = None
+        if IS_BETA:
+            from scrivo.samples_ui import s
+            self._pause = self._menu.addItemWithTitle_action_keyEquivalent_(
+                s("pause"), "pauseSamples:", "")
+            self._pause.setTarget_(self)
         self.setStatus_("ready")
 
         self._menu.addItem_(NSMenuItem.separatorItem())
@@ -143,6 +158,33 @@ class StatusBarController(NSObject):
 
         self._menu.setDelegate_(self)
         self._status_item.setMenu_(self._menu)
+
+    @objc.python_method
+    def _action(self, key, action):
+        item = self._menu.addItemWithTitle_action_keyEquivalent_(label(key), action, "")
+        item.setTarget_(self)
+        return item
+
+    @objc.typedSelector(b"v@:@")
+    def testMic_(self, sender):
+        self._delegate.showSetupTab("audio")
+
+    @objc.typedSelector(b"v@:@")
+    def setInputIssue_(self, key):
+        self._input_issue = str(key) if key else None
+        self._using_default = False
+        self._refresh_status_item()
+
+    @objc.typedSelector(b"v@:@")
+    def useDefault_(self, sender):
+        if (self._input_issue not in _OFFER_DEFAULT or not self._delegate._prefs.mic_device
+                or self._status_key not in ("ready", "idle")):
+            return
+        if self._delegate.useSystemInput():
+            self._input_issue = None
+            self._using_default = True
+            self.setMicDisplay_(None)
+            self._refresh_status_item()
 
     # --- Live memory line ---
 
@@ -170,14 +212,27 @@ class StatusBarController(NSObject):
 
     @objc.python_method
     def _set_details_visible(self, visible):
-        self._mic_item.setHidden_(not visible)
+        self._mic_item.setHidden_(not visible or (bool(self._input_issue) and self._supports_subtitles()))
         self._memory_item.setHidden_(not visible)
 
     @objc.python_method
     def _refresh_status_item(self):
         item = self._status_menu_item
-        item.setTitle_(t(f"status.{self._status_key}"))
+        recording = self._status_key == "recording"
+        idle = self._status_key in ("ready", "idle")
+        issue = self._input_issue if idle else None
+        self._switch_input.setHidden_(
+            not (issue in _OFFER_DEFAULT and self._delegate._prefs.mic_device))
+        self._test.setHidden_(recording or self._status_key == "transcribing")
+        title = t(f"status.{self._status_key}")
+        if issue:
+            title = label(issue)
+        elif idle and self._using_default:
+            title = label("using_default")
+        item.setTitle_(title)
         color = getattr(NSColor, _STATUS_COLORS.get(self._status_key, "systemRedColor"))()
+        if issue:
+            color = NSColor.systemOrangeColor()
         dot = self._sf_symbol("circle.fill")
         if dot is not None:
             config = NSImageSymbolConfiguration.configurationWithPointSize_weight_(7.0, 0.0)
@@ -190,6 +245,13 @@ class StatusBarController(NSObject):
             item.setImage_(dot.imageWithSymbolConfiguration_(config))
         if self._supports_subtitles():
             prefs = self._delegate._prefs
+            if self._status_key == "waiting_permissions":
+                item.setSubtitle_(t("onboarding.permissions.title"))
+                return
+            if issue:
+                item.setSubtitle_((self._actual_input if issue in _OFFER_DEFAULT else None)
+                                  or label("test"))
+                return
             # Read the live shortcut: onboarding can change it without
             # calling setHotkeyDisplay_.
             self._hotkey_str = format_shortcut(*active_shortcut(prefs))
@@ -197,7 +259,16 @@ class StatusBarController(NSObject):
             hint_key = "menu.hint_hold" if hold else "menu.hint_toggle"
             item.setSubtitle_(t(hint_key, hotkey=self._hotkey_str))
 
+    @objc.typedSelector(b"v@:@")
+    def pauseSamples_(self, _sender):
+        prefs = self._delegate._prefs
+        prefs.samples_paused = not prefs.samples_paused
+
     def menuWillOpen_(self, menu):
+        if self._pause is not None:
+            prefs = self._delegate._prefs
+            self._pause.setHidden_(not prefs.samples_enabled)
+            self._pause.setState_(1 if prefs.samples_paused else 0)
         self._refresh_status_item()
         option_held = bool(NSEvent.modifierFlags() & NSEventModifierFlagOption)
         self._set_details_visible(option_held)
@@ -247,6 +318,32 @@ class StatusBarController(NSObject):
     def setRecording_(self, recording: bool):
         self._recording = recording
 
+    @objc.python_method
+    def show_suggestion(self, pair):
+        """A reviewable, non-activating menu item. Never interrupt typing."""
+        from scrivo.writing_labels import w
+        if self._suggestion_menu is not None:
+            self._menu.removeItem_(self._suggestion_menu)
+            self._suggestion_menu = None
+        button = self._status_item.button()
+        button.setTitle_(" +" if pair else "")
+        if not pair:
+            return
+        item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+            w("suggest.title" if pair[0] else "suggest.word"), None, "")
+        sub = NSMenu.alloc().init()
+        sub.addItemWithTitle_action_keyEquivalent_(" → ".join(filter(None, pair)), None, "")
+        sub.addItem_(NSMenuItem.separatorItem())
+        for label, selector in (("suggest.accept", "approveCorrection:"),
+                                ("suggest.dismiss", "dismissCorrection:")):
+            option = sub.addItemWithTitle_action_keyEquivalent_(w(label), selector, "")
+            option.setTarget_(self._delegate)
+            option.setRepresentedObject_(list(pair))
+        item.setSubmenu_(sub)
+        where = self._menu.indexOfItemWithTarget_andAction_(self, "openSettings:")
+        self._menu.insertItem_atIndex_(item, max(0, where))
+        self._suggestion_menu = item
+
     def setDownloadProgress_(self, percent: int):
         """Show download percentage on menu bar button. -1 to clear."""
         button = self._status_item.button()
@@ -261,6 +358,7 @@ class StatusBarController(NSObject):
         self._refresh_status_item()
 
     def setMicDisplay_(self, device_name: str | None):
+        self._actual_input = str(device_name) if device_name else None
         display = device_name or t("common.system_default")
         self._mic_item.setTitle_(t("menu.microphone", microphone=display))
 

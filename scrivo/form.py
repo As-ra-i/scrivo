@@ -122,7 +122,7 @@ def mode_picker(target):
     control.setSegmentStyle_(NSSegmentStyleSmallSquare)
     control.setFont_(NSFont.systemFontOfSize_(12))
     control.setSegmentCount_(2)
-    for i, key in enumerate(("toggle", "push_to_talk")):
+    for i, key in enumerate(("push_to_talk", "toggle")):
         control.setLabel_forSegment_(t("settings.recording." + key), i)
     control.setTarget_(target)
     control.setAction_("recordingModeChanged:")

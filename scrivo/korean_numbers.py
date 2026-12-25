@@ -123,6 +123,21 @@ _DECIMAL_END = "(?=$|[^가-힣]|" + "|".join(
 _DECIMAL_RE = re.compile(
     rf"{_NOT_WORD_BEFORE}(?P<int>{_NUMERAL_START}{_NUMERAL}) ?점 ?(?P<frac>[{''.join(_DIGITS)}]+){_DECIMAL_END}"
 )
+# Big amounts said without a counter (십오억밖에). 만 needs two syllables before
+# it: 이만, 오만, 천만에요 are ordinary words. So are 일조 and 이조.
+_BARE_BIG_RE = re.compile(
+    rf"{_NOT_WORD_BEFORE}(?P<num>(?=[{_SMALL_CHARS}]+억|[{_SMALL_CHARS}]{{2,}}만|[{_SMALL_CHARS}]*[십백천]조)"
+    rf"{_NUMERAL})"
+)
+_BARE_SUFFIXES = _SUFFIXES + (
+    "밖에", "도", "대", "이야", "야", "이다", "인", "이었", "였", "이라", "입니다", "이에요",
+)
+# Arithmetic needs no counter. Recognition may split 사십일 into 사십 일.
+_SPOKEN = rf"[{_SMALL_CHARS}{_BIG_CHARS}](?: ?[{_SMALL_CHARS}{_BIG_CHARS}])*"
+_SUM_RE = re.compile(
+    rf"{_NOT_WORD_BEFORE}(?P<a>{_SPOKEN})(?P<op> ?(?:더 ?하기|빼기|곱하기|나누기) ?)(?P<b>{_SPOKEN})"
+    rf"(?![{_SMALL_CHARS}{_BIG_CHARS}])(?:(?P<is>[은는] ?)(?P<c>{_SPOKEN})(?=$|[^가-힣]|이|야|입|인|지|죠))?"
+)
 _DIGIT_PERCENT_RE = re.compile(
     r"(?<![0-9.])(?P<num>\d+(?:\.\d+)?) ?(?P<ctr>퍼센트|프로)"
 )
@@ -184,7 +199,8 @@ def _format(parsed: _Parsed, counter: str) -> str:
         n = parsed.value
         if counter == "년" and 1000 <= n <= 9999:
             return str(n)
-        return f"{n:,}" if n >= 1000 else str(n)
+        # Bus, room and order numbers are names, not quantities.
+        return f"{n:,}" if n >= 1000 and counter not in ("번", "호") else str(n)
     parts = []
     for unit, g in parsed.groups:
         parts.append((f"{g // 1000}천" if g >= 1000 and g % 1000 == 0 else str(g)) + unit)
@@ -255,6 +271,27 @@ def _hour_sub(m: re.Match) -> str:
     return f"{_NATIVE_HOURS[m.group('num')]}시"
 
 
+def _bare_big_sub(m: re.Match) -> str:
+    raw = m.group("num")
+    end = m.start("num") + len(raw.rstrip())
+    parsed = _parse(raw)
+    if (parsed is None or raw.strip() in ("백만", "천만")
+            or not _suffix_ok(m.string, end, _BARE_SUFFIXES)):
+        return raw
+    return _format(parsed, "") + raw[len(raw.rstrip()):]
+
+
+def _sum_sub(m: re.Match) -> str:
+    a, b = _parse(m.group("a")), _parse(m.group("b"))
+    if a is None or b is None:
+        return m.group(0)
+    result = f"{_format(a, '')}{m.group('op')}{_format(b, '')}"
+    if m.group("c"):
+        c = _parse(m.group("c"))
+        result += m.group("is") + (_format(c, "") if c else m.group("c"))
+    return result
+
+
 def _decimal_sub(m: re.Match) -> str:
     whole = m.group("int").replace(" ", "")
     if whole == "이":
@@ -278,8 +315,10 @@ def normalize_numbers(text: str) -> str:
         return text
     # Decimals first so their digit words are not read as separate numbers.
     text = _DECIMAL_RE.sub(_decimal_sub, text)
+    text = _SUM_RE.sub(_sum_sub, text)
     text = _COUNTER_RE.sub(_counter_sub, text)
     text = _HEAD_COUNTER_RE.sub(_head_counter_sub, text)
+    text = _BARE_BIG_RE.sub(_bare_big_sub, text)
     text = _DAY_RE.sub(_day_sub, text)
     text = _HOUR_RE.sub(_hour_sub, text)
     text = _DIGIT_PERCENT_RE.sub(_digit_percent_sub, text)

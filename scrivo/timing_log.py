@@ -14,8 +14,9 @@ afterwards, out of the user's way).
 
 import os
 import time
+from scrivo import APP_NAME
 
-LOG_DIR = os.path.expanduser("~/Library/Logs/Scrivo")
+LOG_DIR = os.path.expanduser(f"~/Library/Logs/{APP_NAME}")
 LOG_PATH = os.path.join(LOG_DIR, "timing.log")
 # A line is ~150 bytes, so this is years of use; stop rather than grow forever.
 MAX_LOG_BYTES = 1_000_000
@@ -33,6 +34,7 @@ def format_line(
     generate_ms: float | None = None,
     tokens: int | None = None,
     numbers_ms: float | None = None,
+    writing_ms: float | None = None,
     passes: int | None = None,
     background_ms: float | None = None,
     final_generated: int | None = None,
@@ -58,6 +60,8 @@ def format_line(
         parts.append(f"asr={asr_ms:.0f}ms")
     if numbers_ms is not None:
         parts.append(f"numbers={numbers_ms:.1f}ms")
+    if writing_ms is not None:
+        parts.append(f"writing={writing_ms:.1f}ms")
     parts.append(f"paste={paste_ms:.0f}ms")
     parts.append(f"total={total_ms:.0f}ms")
     # Live transcription: how much was done while the key was still held

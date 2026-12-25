@@ -12,6 +12,12 @@ BUNDLE="dist/Scrivo.app"
 ENTITLEMENTS="entitlements.plist"
 # Created once with `xcrun notarytool store-credentials <name>`.
 NOTARY_PROFILE="${NOTARY_PROFILE:-notarytool-profile}"
+# An App Store Connect API key works where no keychain profile is stored.
+if [[ -n "${NOTARY_KEY:-}" ]]; then
+    NOTARY_ARGS=(--key "$NOTARY_KEY" --key-id "${NOTARY_KEY_ID:?}" --issuer "${NOTARY_ISSUER:?}")
+else
+    NOTARY_ARGS=(--keychain-profile "$NOTARY_PROFILE")
+fi
 ZIP="dist/Scrivo.zip"
 DMG="dist/Scrivo.dmg"
 SPARKLE_ENABLED="${SPARKLE_ENABLED:-1}"
@@ -98,7 +104,11 @@ print("  ✓ Required Python bridge modules available")
 print("  ✓ Locked dependency versions match")
 PY
 
-python -m pip check
+if python -m pip --version >/dev/null 2>&1; then
+    python -m pip check
+else
+    uv pip check --python "$(command -v python)"
+fi
 
 if [[ "$SPARKLE_ENABLED" != "0" ]]; then
     if [[ -z "${SPARKLE_PUBLIC_ED_KEY:-}" ]]; then
@@ -229,7 +239,7 @@ ditto -c -k --keepParent "$BUNDLE" "$ZIP"
 
 echo "▸ Submitting for notarization (this may take a few minutes)..."
 xcrun notarytool submit "$ZIP" \
-    --keychain-profile "$NOTARY_PROFILE" \
+    "${NOTARY_ARGS[@]}" \
     --wait
 
 # ── Step 5: Staple ────────────────────────────────────────────
@@ -244,19 +254,14 @@ spctl --assess --type exec --verbose "$BUNDLE"
 # ── Step 7: Create distribution DMG ─────────────────────────
 echo "▸ Creating DMG..."
 rm -f "$DMG"
-DMG_STAGE=$(mktemp -d)
-cp -R "$BUNDLE" "$DMG_STAGE/"
-ln -s /Applications "$DMG_STAGE/Applications"
-hdiutil create -volname "Scrivo" -srcfolder "$DMG_STAGE" \
-    -ov -format UDZO "$DMG"
-rm -rf "$DMG_STAGE"
+uv run --python "$(command -v python)" scripts/package_beta.py disk "$BUNDLE" "$DMG"
 
 echo "▸ Signing DMG..."
 codesign --force --sign "$IDENTITY" --timestamp "$DMG"
 
 echo "▸ Notarizing DMG..."
 xcrun notarytool submit "$DMG" \
-    --keychain-profile "$NOTARY_PROFILE" \
+    "${NOTARY_ARGS[@]}" \
     --wait
 
 echo "▸ Stapling DMG..."

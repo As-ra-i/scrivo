@@ -37,15 +37,17 @@ Appuyez deux fois rapidement sur la touche pour continuer l'enregistrement mains
 
 <table>
 <tr><td width="50%" valign="top"><b>Confidentiel par conception</b><br>La reconnaissance vocale s'exécute sur votre Mac avec MLX. L'audio et le texte ne le quittent jamais.</td><td width="50%" valign="top"><b>Parle votre langue</b><br>Qwen3-ASR reconnaît 30 langues et 22 dialectes chinois, détectés automatiquement. L'app est traduite en 14 langues.</td></tr>
-<tr><td width="50%" valign="top"><b>Ne colle jamais au mauvais endroit</b><br>Si le champ a changé pendant que vous parliez, Scrivo garde le texte jusqu'à ce que vous cliquiez là où il doit aller.</td><td width="50%" valign="top"><b>Une annulation sûre</b><br>Supprime la dernière dictée uniquement tant qu'elle se trouve encore juste avant votre curseur. Sinon, rien n'est touché.</td></tr>
+<tr><td width="50%" valign="top"><b>Ne colle jamais au mauvais endroit</b><br>Si le champ a changé pendant que vous parliez, Scrivo garde le texte jusqu'à ce que vous cliquiez là où il doit aller.</td><td width="50%" valign="top"><b>Apprend vos mots</b><br>Corrigez deux fois le même mot et Scrivo propose de l’ajouter à vos mots fréquents. Rien ne change sans votre accord.</td></tr>
 <tr><td width="50%" valign="top"><b>Respecte votre presse-papiers</b><br>Votre presse-papiers est restauré après le collage, sauf si vous avez copié autre chose entre-temps.</td><td width="50%" valign="top"><b>Léger au repos</b><br>Le modèle (environ 2,5 Go de mémoire) peut être déchargé après quelques minutes d'inactivité et se recharge dès que vous parlez.</td></tr>
 </table>
 
 ## Installation
 
-1. Téléchargez `Scrivo.dmg` depuis [Releases](https://github.com/As-ra-i/scrivo/releases/latest) et faites glisser Scrivo dans Applications.
-2. Ouvrez-le. Une courte configuration demande l'autorisation du microphone et d'Accessibilité, puis télécharge le modèle vocal (environ 2,3 Go, une seule fois).
-3. Maintenez ⌥ droite et parlez.
+1. Téléchargez `Scrivo.dmg` depuis [Releases](https://github.com/As-ra-i/scrivo/releases/latest), ouvrez-le, double-cliquez sur **Scrivo** puis cliquez sur **Installer et ouvrir**.
+2. Autorisez le micro, testez le niveau sonore et téléchargez le modèle une fois (environ 2,3 Go).
+3. Pour le raccourci et le collage automatique, suivez ces étapes. Sous macOS 26, activez Scrivo dans **Accessibilité** ; sous macOS 27.0 à 27.2, dans **Contrôle de l’appareil et accès aux données**. Rien d’autre n’est nécessaire. Sous macOS 27.3 ou version ultérieure, ouvrez **Ignorer les protections du système et des apps → + → Demande récente → Scrivo**. Si l’app manque, cliquez sur **Choisir une app…**. Ajoutez `Scrivo.app` dans le sélecteur. Cliquez ensuite sur **Ignorer les protections système**, et non sur **Choisir des apps**, car le raccourci ne fonctionne pas avec cette option. Cliquez sur **OK** pour chacun des cinq points, puis en bas sur **Permettre d’ignorer les protections du système et des apps**, et saisissez le mot de passe du Mac. Le lien Finder dans Scrivo affiche l’app en cours d’utilisation. Maintenez ⌥ droite et parlez.
+
+Si vous avez déjà cliqué sur **Choisir des apps**, retirez Scrivo de la liste avec **−** et ajoutez-le à nouveau. Cet accès est étendu. Sans lui, la dictée ne fonctionne pas. En cas de silence, utilisez **Tester le micro** et vérifiez **Réglages Système → Son → Entrée**.
 
 **Configuration requise :** un Mac Apple Silicon (M1 ou ultérieur) avec macOS 26 ou version ultérieure, et 8 Go de mémoire unifiée ou plus. Scrivo utilise environ 4 Go pendant la transcription et environ 2,3 Go d'espace disque pour le modèle vocal.
 
@@ -59,9 +61,8 @@ Scrivo ne se connecte à internet que pour télécharger ce modèle (Hugging Fac
 | Enregistrement mains libres | appuyer deux fois sur `⌥ droite`, appuyer de nouveau pour terminer |
 | Recoller la dernière dictée | appuyer une fois sur `⌥ droite` |
 | Annuler l'enregistrement | `Esc` |
-| Supprimer la dernière dictée (désactivé par défaut) | `⌥ ⇧ Z` |
 
-Tous les raccourcis peuvent être modifiés dans Réglages → Général.
+Les raccourcis d’enregistrement et de suppression se modifient dans Réglages → Général.
 
 <details>
 <summary><b>Différences avec vvrite</b></summary>
@@ -69,7 +70,7 @@ Tous les raccourcis peuvent être modifiés dans Réglages → Général.
 Scrivo est un fork de [vvrite](https://github.com/shaircast/vvrite) de shpark (MIT). En plus :
 
 - Corrige la transcription sur les Mac M5 (la version publiée de vvrite fournissait un `mlx.metallib` sans les noyaux du M5 et échouait avec `Unable to load kernel`).
-- Cliquer pour coller le texte conservé, annulation plus sûre, protection du presse-papiers, déchargement du modèle au repos.
+- Cliquer pour coller le texte conservé, protection du presse-papiers, déchargement du modèle au repos.
 - Réglages repensés avec une vérification de version dans À propos, et sauvegarde des réglages dans `~/Library/Application Support/Scrivo/settings-backup.json`.
 - **Maintenir** sur ⌥ droite par défaut.
 

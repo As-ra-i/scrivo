@@ -6,13 +6,10 @@ grouped cards (see scrivo.form). The window resizes to fit the selected pane.
 
 import objc
 from scrivo.preferences import CLICK_PASTE_OPTIONS
-import ApplicationServices
-import AVFoundation
+from scrivo.permission_panel import PermissionPanel
 import os
 import re
-import threading
 import time
-from Foundation import NSOperationQueue
 
 from AppKit import (
     NSObject,
@@ -47,17 +44,18 @@ from AppKit import (
     NSView,
     NSControlSizeSmall,
     NSLineBreakByTruncatingMiddle,
+    NSViewNoIntrinsicMetric,
 )
+import math
 from Foundation import NSArray, NSLog, NSURL, NSTimer
 
-from scrivo import __version__, form, launch_at_login, release_check, sounds, transcriber, updater
-from scrivo.audio_devices import (
-    get_default_input_device,
-    list_input_devices,
-    resolve_input_device,
-)
+from scrivo import APP_NAME, BETA_BUILD, IS_BETA, __version__, form, launch_at_login, release_check, sounds, switcher, transcriber, updater
+from scrivo.mic_card import MicrophoneCard
 from scrivo.locales import t, SUPPORTED_LANGUAGES
+from scrivo.tour_labels import tour
 from scrivo.widgets import ShortcutField, format_shortcut, active_shortcut
+from scrivo.writing_labels import w
+from scrivo.writing_settings import AppProfilesSheetController, DictionarySheetController
 
 
 PANE_W = form.COLUMN_W + 2 * form.SIDE_INSET
@@ -71,14 +69,22 @@ _TAB_AUDIO = "audio"
 _TAB_LANGUAGE = "language"
 _TAB_MODEL = "model"
 _TAB_ABOUT = "about"
-_TAB_IDS = [_TAB_GENERAL, _TAB_AUDIO, _TAB_LANGUAGE, _TAB_MODEL, _TAB_ABOUT]
+_TAB_WRITING = "writing"
+_TAB_IDS = [_TAB_GENERAL, _TAB_AUDIO, _TAB_LANGUAGE, _TAB_WRITING, _TAB_MODEL, _TAB_ABOUT]
 _TAB_ICONS = {
     _TAB_GENERAL: "gearshape",
     _TAB_AUDIO: "speaker.wave.2",
     _TAB_LANGUAGE: "globe",
+    _TAB_WRITING: "square.and.pencil",
     _TAB_MODEL: "cpu",
     _TAB_ABOUT: "info.circle",
 }
+
+# Bool preferences behind the writing switches; a switch's tag indexes this.
+_WRITING_TOGGLES = (
+    "auto_learn_enabled",
+    "app_profiles_enabled",
+)
 
 GITHUB_URL = "https://github.com/As-ra-i/scrivo"
 LICENSE_URL = GITHUB_URL + "/blob/main/LICENSE"
@@ -138,6 +144,37 @@ def _format_checked(timestamp):
     return formatter.stringFromDate_(NSDate.dateWithTimeIntervalSince1970_(timestamp))
 
 
+_CUSTOM_WORDS_MIN_H = 18.0
+_CUSTOM_WORDS_MAX_H = 144.0
+
+
+class WrappingTokenField(NSTokenField):
+    """NSTokenField whose intrinsic height grows as tokens wrap across lines."""
+
+    def intrinsicContentSize(self):
+        width = self.preferredMaxLayoutWidth()
+        if width <= 0:
+            width = self.bounds().size.width
+        if width <= 0:
+            width = form.COLUMN_W - 2 * form.ROW_PAD_X
+        editor = self.currentEditor()
+        if editor is not None and hasattr(editor, "layoutManager") and editor.layoutManager() is not None:
+            lm = editor.layoutManager()
+            tc = editor.textContainer()
+            lm.ensureLayoutForTextContainer_(tc)
+            inset = editor.textContainerInset()
+            height = lm.usedRectForTextContainer_(tc).size.height + inset.height * 2
+        else:
+            height = self.cell().cellSizeForBounds_(NSMakeRect(0, 0, width, 10000.0)).height
+        height = min(_CUSTOM_WORDS_MAX_H, max(_CUSTOM_WORDS_MIN_H, math.ceil(height) + 2.0))
+        from Foundation import NSMakeSize
+        return NSMakeSize(NSViewNoIntrinsicMetric, height)
+
+    def setObjectValue_(self, value):
+        objc.super(WrappingTokenField, self).setObjectValue_(value)
+        self.invalidateIntrinsicContentSize()
+
+
 class SettingsWindowController(NSObject):
     def initWithPreferences_(self, prefs):
         self = objc.super(SettingsWindowController, self).init()
@@ -148,24 +185,25 @@ class SettingsWindowController(NSObject):
         self._panes = {}
         self._current_tab = _TAB_GENERAL
         self._permission_timer = None
-        self._acc_status = None
-        self._mic_status = None
-        self._acc_button = None
-        self._mic_button = None
+        self._permissions = None
         self._mode_segmented = None
         self._mode_hotkey_label = None
         self._mode_hint = None
         self._shortcut_field = None
         self._ptt_shortcut_field = None
-        self._retract_checkbox = None
-        self._retract_shortcut_field = None
-        self._retract_change_btn = None
-        self._mic_popup = None
-        self._mic_device_ids = [None]
-        self._mic_request = None
+        self._mic_card = None
         self._login_checkbox = None
         self._update_checkbox = None
         self._custom_words_field = None
+        # Words the token field was last filled with, so a save only applies
+        # what the user changed and never overwrites words added elsewhere.
+        self._custom_words_loaded = []
+        self._writing_switches = {}
+        self._dictionary_count = None
+        self._dictionary_sheet = None
+        self._profiles_sheet = None
+        self._samples_sheet = None
+        self._samples_count = None
         self._start_sound_popup = None
         self._stop_sound_popup = None
         self._start_volume_slider = None
@@ -200,6 +238,7 @@ class SettingsWindowController(NSObject):
             _TAB_GENERAL: self._build_general_tab,
             _TAB_AUDIO: self._build_audio_tab,
             _TAB_LANGUAGE: self._build_language_tab,
+            _TAB_WRITING: self._build_writing_tab,
             _TAB_MODEL: self._build_model_tab,
             _TAB_ABOUT: self._build_about_tab,
         }
@@ -222,7 +261,7 @@ class SettingsWindowController(NSObject):
         self._apply_recording_mode_ui()
         self._update_permissions()
         self._refresh_login_checkbox()
-        self._refresh_retract_controls()
+        self._refresh_writing_controls()
 
         self._select_tab(_TAB_GENERAL, animate=False)
         self._window.center()
@@ -231,6 +270,8 @@ class SettingsWindowController(NSObject):
 
     @objc.python_method
     def _tab_label(self, tab_id):
+        if tab_id == _TAB_WRITING:
+            return w("tab")
         return t(f"settings.tabs.{tab_id}")
 
     @objc.python_method
@@ -240,13 +281,20 @@ class SettingsWindowController(NSObject):
 
     @objc.python_method
     def _select_tab(self, tab_id, animate=True):
+        if self._current_tab == _TAB_AUDIO and tab_id != _TAB_AUDIO:
+            self._mic_card.hide()
+        if self._current_tab == _TAB_MODEL and tab_id != _TAB_MODEL:
+            self._permissions.close()
         self._current_tab = tab_id
         pane = self._panes[tab_id]
         self._window.setTitle_(self._tab_label(tab_id))
         self._window.toolbar().setSelectedItemIdentifier_(tab_id)
         self._window.setContentView_(pane)
         if tab_id == _TAB_MODEL:
+            self._permissions.refresh()
             self._refresh_model_status()
+        elif tab_id == _TAB_AUDIO:
+            self._mic_card.show()
         elif tab_id == _TAB_ABOUT:
             self._refresh_release_if_stale()
         self._fit_window(animate)
@@ -261,6 +309,9 @@ class SettingsWindowController(NSObject):
         new_content = NSMakeRect(content.origin.x, content.origin.y, PANE_W, height)
         new_frame = self._window.frameRectForContentRect_(new_content)
         new_frame.origin.y = frame.origin.y + frame.size.height - new_frame.size.height
+        screen = self._window.screen()
+        if screen is not None:
+            new_frame = self._window.constrainFrameRect_toScreen_(new_frame, screen)
         self._window.setFrame_display_animate_(
             new_frame, True, bool(animate and self._window.isVisible())
         )
@@ -278,7 +329,7 @@ class SettingsWindowController(NSObject):
         # Dictation: how recording starts, and the key that starts it.
         self._mode_segmented = form.mode_picker(self)
         self._mode_segmented.setSelectedSegment_(
-            1 if self._prefs.recording_mode == "hold" else 0
+            0 if self._prefs.recording_mode == "hold" else 1
         )
 
         self._shortcut_field = _keycap(
@@ -323,29 +374,12 @@ class SettingsWindowController(NSObject):
         self._click_paste_popup.selectItemAtIndex_(
             CLICK_PASTE_OPTIONS.index(self._prefs.click_paste_seconds))
 
-        self._retract_checkbox = form.switch(
-            self, "retractShortcutToggled:",
-            self._prefs.retract_last_dictation_enabled,
-        )
-        self._retract_shortcut_field = _keycap(
-            ShortcutField.alloc().initWithFrame_preferences_keycodeKey_modifiersKey_(
-                NSMakeRect(0, 0, 100, 24),
-                self._prefs,
-                "retract_hotkey_keycode",
-                "retract_hotkey_modifiers",
-            )
-        )
         paste, _ = form.section(
             t("settings.paste.title"),
             [
                 form.row(t("settings.paste.click"), self._click_paste_popup,
                          subtitle=t("settings.paste.click_hint"),
                          icon=("cursorarrow.click", NSColor.systemGreenColor())),
-                form.row(t("settings.correction.enable"), self._retract_checkbox,
-                         subtitle=t("settings.correction.hint"),
-                         icon=("arrow.uturn.backward", NSColor.systemOrangeColor())),
-                form.row(t("settings.shortcut.title"), self._retract_shortcut_field,
-                         icon=("command", NSColor.systemGrayColor())),
             ],
         )
 
@@ -357,19 +391,17 @@ class SettingsWindowController(NSObject):
             [form.row(t("settings.login.title"), self._login_checkbox,
                       icon=("power", NSColor.systemGrayColor()))],
         )
-        return self._make_pane([dictation, paste, startup])
+        self._tour_button = form.capsule(tour("replay"), self, "showTour:", small=True)
+        self._tour_button.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self._tour_button.setAccessibilityLabel_(f"{tour('how')}, {tour('replay')}")
+        help_section, _ = form.section(None, [form.row(
+            tour("how"), self._tour_button,
+            icon=("questionmark", NSColor.systemBlueColor()))])
+        return self._make_pane([dictation, paste, startup, help_section])
 
     @objc.python_method
     def _build_audio_tab(self):
-        self._mic_popup = _popup(self, "micChanged:", width=240.0)
-        self._mic_popup.addItemWithTitle_(t("common.system_default"))
-        self._mic_popup.setEnabled_(False)
-        microphone, _ = form.section(
-            t("settings.microphone.title"),
-            [form.row(t("settings.microphone.input"), self._mic_popup,
-                      icon=("mic.fill", NSColor.systemRedColor()))],
-        )
-
+        self._mic_card = MicrophoneCard.alloc().init().build(self._prefs)
         self._start_sound_popup = self._build_sound_control(
             self._prefs.start_volume, "startSoundChanged:", "startVolumeChanged:", "start"
         )
@@ -386,8 +418,16 @@ class SettingsWindowController(NSObject):
             ],
             footnote=t("settings.sound.hint"),
         )
+        self._duck_switch = form.switch(self, "duckToggled:", self._prefs.duck_enabled)
+        duck, _ = form.section(None, [form.row(
+            t("settings.sound.duck"), self._duck_switch, subtitle=t("settings.sound.duck_hint"),
+            icon=("speaker.wave.1.fill", NSColor.systemBlueColor()))])
         self._populate_sounds()
-        return self._make_pane([microphone, sound])
+        return self._make_pane([self._mic_card.view, duck, sound])
+
+    @objc.typedSelector(b"v@:@")
+    def duckToggled_(self, sender):
+        self._prefs.duck_enabled = sender.state() == 1
 
     @objc.python_method
     def _build_sound_control(self, volume, sound_action, volume_action, which):
@@ -456,17 +496,20 @@ class SettingsWindowController(NSObject):
             ],
         )
 
-        self._custom_words_field = NSTokenField.alloc().initWithFrame_(
+        self._custom_words_field = WrappingTokenField.alloc().initWithFrame_(
             NSMakeRect(0, 0, 200, 24)
         )
         self._custom_words_field.setTranslatesAutoresizingMaskIntoConstraints_(False)
-        self._custom_words_field.setObjectValue_(split_words(self._prefs.custom_words))
+        self._custom_words_loaded = split_words(self._prefs.custom_words)
+        self._custom_words_field.setObjectValue_(self._custom_words_loaded)
         self._custom_words_field.setPlaceholderString_(t("settings.custom_words.placeholder"))
         self._custom_words_field.setBordered_(False)
         self._custom_words_field.setDrawsBackground_(False)
         self._custom_words_field.setFocusRingType_(1)  # NSFocusRingTypeNone
         self._custom_words_field.setFont_(NSFont.systemFontOfSize_(13.0))
+        self._custom_words_field.setUsesSingleLineMode_(False)
         self._custom_words_field.cell().setWraps_(True)
+        self._custom_words_field.cell().setScrollable_(False)
         self._custom_words_field.setPreferredMaxLayoutWidth_(form.COLUMN_W - 2 * form.ROW_PAD_X)
         self._custom_words_field.setDelegate_(self)
         words, _ = form.section(
@@ -474,19 +517,45 @@ class SettingsWindowController(NSObject):
             [form.full_row(self._custom_words_field, pad_y=11.0)],
             footnote=t("settings.custom_words.hint"),
         )
-        return self._make_pane([language, words])
+
+        # Dictionary: the full manager and learning.
+        self._dictionary_count = form.label("", size=11.0, secondary=True)
+        manage = _keycap(form.capsule(w("manage"), self, "manageDictionary:", small=True))
+        dictionary, _ = form.section(
+            w("dict.section"),
+            [
+                form.row(w("dict.row"), manage, subtitle_view=self._dictionary_count,
+                         icon=("character.book.closed", NSColor.systemOrangeColor())),
+                form.row(w("learn"), self._writing_switch("auto_learn_enabled"),
+                         subtitle=w("learn.hint"),
+                         icon=("sparkles", NSColor.systemPurpleColor())),
+            ],
+            footnote=w("learn.note"),
+        )
+        return self._make_pane([language, words, dictionary])
 
     @objc.python_method
-    def _permission_row(self, title, subtitle, action, icon):
-        """Row showing a green status when granted, or an Allow button."""
-        status, _, _ = form.status_label(
-            t("onboarding.permissions.granted"), NSColor.systemGreenColor()
-        )
-        button = form.capsule(t("onboarding.permissions.allow"), self, action, "tint")
-        button.setTranslatesAutoresizingMaskIntoConstraints_(False)
+    def _writing_switch(self, name):
+        """Switch bound to one of the bool preferences in _WRITING_TOGGLES."""
+        control = form.switch(self, "writingToggleChanged:", getattr(self._prefs, name))
+        control.setTag_(_WRITING_TOGGLES.index(name))
+        self._writing_switches[name] = control
+        return control
 
-        trailing = form.hstack([status, button], spacing=8.0)
-        return form.row(title, trailing, subtitle=subtitle, icon=icon), status, button
+    @objc.python_method
+    def _build_writing_tab(self):
+        manage = _keycap(form.capsule(w("manage"), self, "manageAppProfiles:", small=True))
+        apps, _ = form.section(
+            w("apps.title"),
+            [
+                form.row(w("apps.enable"), self._writing_switch("app_profiles_enabled"),
+                         subtitle=w("apps.enable.hint"),
+                         icon=("square.grid.2x2.fill", NSColor.systemIndigoColor())),
+                form.row(w("apps.rules"), manage, subtitle=w("apps.rules.hint"),
+                         icon=("slider.horizontal.3", NSColor.systemGrayColor())),
+            ],
+        )
+        return self._make_pane([apps])
 
     @objc.python_method
     def _build_model_tab(self):
@@ -523,24 +592,51 @@ class SettingsWindowController(NSObject):
             ],
         )
 
-        acc_row, self._acc_status, self._acc_button = self._permission_row(
-            t("onboarding.permissions.accessibility"),
-            t("onboarding.permissions.accessibility_desc"),
-            "openAccessibility:",
-            ("hand.raised.fill", NSColor.systemBlueColor()),
-        )
-        mic_row, self._mic_status, self._mic_button = self._permission_row(
-            t("onboarding.permissions.microphone"),
-            t("onboarding.permissions.microphone_desc"),
-            "openMicrophonePrivacy:",
-            ("mic.fill", NSColor.systemRedColor()),
-        )
-        permissions, _ = form.section(
-            t("settings.permissions.title"),
-            [acc_row, mic_row],
-            footnote=t("settings.permissions.hint"),
-        )
-        return self._make_pane([model, permissions])
+        self._permissions = PermissionPanel.alloc().init().build(
+            self, form.COLUMN_W, settings=True)
+        panes = [model, self._permissions.view]
+        if IS_BETA:
+            panes.insert(1, self._build_samples())
+        return self._make_pane(panes)
+
+    @objc.python_method
+    def _build_samples(self):
+        from scrivo.samples_ui import s
+        self._samples_switch = form.switch(self, "samplesToggled:", self._prefs.samples_enabled)
+        self._samples_count = form.label("", secondary=True)
+        manage = form.capsule(s("manage"), self, "manageSamples:", small=True)
+        manage.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        section, _ = form.section(s("section"), [
+            form.row(s("enable"), self._samples_switch, subtitle=s("enable.hint"),
+                     icon=("waveform.badge.plus", NSColor.systemPurpleColor())),
+            form.row(s("kept"), form.hstack([self._samples_count, manage], spacing=10.0),
+                     icon=("tray.full", NSColor.systemGrayColor())),
+        ])
+        return section
+
+    @objc.python_method
+    def _refresh_samples(self):
+        store = getattr(NSApp.delegate(), "_samples", None)
+        if self._samples_count is not None and store is not None:
+            from scrivo.samples_ui import summary
+            self._samples_count.setStringValue_(summary(store))
+
+    @objc.typedSelector(b"v@:@")
+    def samplesToggled_(self, sender):
+        self._prefs.samples_enabled = sender.state() == 1
+        self._prefs.samples_paused = False
+
+    @objc.typedSelector(b"v@:@")
+    def manageSamples_(self, _sender):
+        store = getattr(NSApp.delegate(), "_samples", None)
+        if store is None:
+            return
+        if self._samples_sheet is None:
+            from scrivo.samples_ui import SamplesSheetController
+            self._samples_sheet = (SamplesSheetController.alloc()
+                                   .initWithPreferences_store_onChange_(
+                                       self._prefs, store, self._refresh_samples))
+        self._samples_sheet.present(self._window)
 
     @objc.python_method
     def _build_about_tab(self):
@@ -550,7 +646,7 @@ class SettingsWindowController(NSObject):
         icon.setImageScaling_(3)  # NSImageScaleProportionallyUpOrDown
         icon.widthAnchor().constraintEqualToConstant_(76.0).setActive_(True)
         icon.heightAnchor().constraintEqualToConstant_(76.0).setActive_(True)
-        name = form.label("Scrivo", size=20.0, weight=NSFontWeightBold)
+        name = form.label(APP_NAME, size=20.0, weight=NSFontWeightBold)
         tagline = form.label(t("settings.about.tagline"), size=12.0, secondary=True)
         header = NSStackView.stackViewWithViews_([icon, name, tagline])
         header.setTranslatesAutoresizingMaskIntoConstraints_(False)
@@ -590,7 +686,9 @@ class SettingsWindowController(NSObject):
             spacing=8.0,
         )
         status_row = form.row(None, actions, title_view=self._update_status)
-        update, _ = form.section(t("settings.about.updates"), [versions_row, status_row])
+        update, _ = form.section(
+            None if IS_BETA else t("settings.about.updates"),
+            [versions_row] if IS_BETA else [versions_row, status_row])
 
         self._update_checkbox = form.switch(
             self, "updateCheckToggled:", self._auto_update_check_enabled()
@@ -607,6 +705,11 @@ class SettingsWindowController(NSObject):
             form.link_button(t("settings.about.original"), self, "openOriginal:"),
         ], spacing=16.0)
 
+        if IS_BETA:
+            # The private build must never offer the public release feed.
+            self._latest_value.setStringValue_("Beta " + BETA_BUILD)
+            self._update_checkbox.setEnabled_(False)
+            return self._make_pane([header, update, links])
         pane = self._make_pane([header, update, auto, links])
         pane.setCustomSpacing_afterView_(14.0, auto)
         self._show_release(release_check.last_result())
@@ -651,7 +754,7 @@ class SettingsWindowController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def recordingModeChanged_(self, sender):
-        mode = "hold" if sender.selectedSegment() == 1 else "toggle"
+        mode = "hold" if sender.selectedSegment() == 0 else "toggle"
         self._prefs.recording_mode = mode
         self._apply_recording_mode_ui()
         self._update_hotkey_display()
@@ -659,7 +762,7 @@ class SettingsWindowController(NSObject):
     def _apply_recording_mode_ui(self):
         hold = self._prefs.recording_mode == "hold"
         if self._mode_segmented is not None:
-            self._mode_segmented.setSelectedSegment_(1 if hold else 0)
+            self._mode_segmented.setSelectedSegment_(0 if hold else 1)
         if self._shortcut_field is not None:
             self._shortcut_field.setHidden_(hold)
         if self._ptt_shortcut_field is not None:
@@ -703,71 +806,36 @@ class SettingsWindowController(NSObject):
                 if idx >= 0:
                     popup.selectItemAtIndex_(idx)
 
-    def _populate_mics(self):
-        if self._mic_request is not None:
-            return
-        request = self._mic_request = object()
-
-        def scan():
-            with objc.autorelease_pool():
-                try:
-                    devices = list_input_devices()
-                    default_device = get_default_input_device(devices)
-                except Exception as exc:
-                    NSLog(f"Scrivo microphone scan failed: {exc}")
-                    devices, default_device = None, None
-
-                def finish():
-                    if self._mic_request is not request:
-                        return
-                    self._mic_request = None
-                    if devices is not None:
-                        self._apply_mics(devices, default_device)
-
-                NSOperationQueue.mainQueue().addOperationWithBlock_(finish)
-
-        threading.Thread(target=scan, daemon=True).start()
+    @objc.python_method
+    def _update_permissions(self, *, force=False):
+        if self._permissions.refresh(force=force) and self._current_tab == _TAB_MODEL:
+            self._fit_window(animate=False)
 
     @objc.python_method
-    def _apply_mics(self, devices, default_device):
-        self._mic_popup.setEnabled_(True)
-        self._mic_popup.removeAllItems()
-        default_label = t("common.system_default")
-        if default_device is not None:
-            default_label = f"{t('common.system_default')} ({default_device.name})"
-        self._mic_popup.addItemWithTitle_(default_label)
+    def refreshInputSelection(self):
+        self._mic_card.selectionChanged()
+        if self._permissions.testing():
+            self._permissions._test_card.selectionChanged()
 
-        self._mic_device_ids = [None]
-        current = self._prefs.mic_device
-        selected_idx = 0
-        selected_device = resolve_input_device(current, devices)
+    @objc.typedSelector(b"v@:@")
+    def permissionChanged_(self, panel):
+        if panel is self._permissions:
+            self._update_permissions(force=True)
 
-        for device in devices:
-            self._mic_popup.addItemWithTitle_(device.display_name)
-            self._mic_device_ids.append(device.device_id)
-            if selected_device is not None and selected_device.device_id == device.device_id:
-                selected_idx = self._mic_popup.numberOfItems() - 1
-
-        self._mic_popup.selectItemAtIndex_(selected_idx)
-
-    def _update_permissions(self):
-        trusted = bool(ApplicationServices.AXIsProcessTrusted())
-        mic_authorized = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
-            AVFoundation.AVMediaTypeAudio
-        ) == 3  # AVAuthorizationStatusAuthorized
-        for granted, status, button in (
-            (trusted, self._acc_status, self._acc_button),
-            (mic_authorized, self._mic_status, self._mic_button),
-        ):
-            if status is not None:
-                status.setHidden_(not granted)
-            if button is not None:
-                button.setHidden_(granted)
+    def windowDidBecomeKey_(self, notification):
+        if self._current_tab == _TAB_MODEL:
+            self._update_permissions()
+        elif self._current_tab == _TAB_AUDIO:
+            self._mic_card.refresh(rescan=True)
 
     def showWindow_(self, sender):
-        self._populate_mics()
+        if self._current_tab == _TAB_AUDIO:
+            self._mic_card.show()
         self._populate_sounds()
         self._refresh_model_status()
+        self._refresh_samples()
+        self.refreshWritingSettings()
+        switcher.show(self)
         self._window.makeKeyAndOrderFront_(sender)
         NSApp.activateIgnoringOtherApps_(True)
         if self._permission_timer is not None:
@@ -780,7 +848,9 @@ class SettingsWindowController(NSObject):
         return self._window
 
     def windowWillClose_(self, notification):
-        self._mic_request = None
+        switcher.hide(self)
+        self._mic_card.hide()
+        self._permissions.close()
         self._save_custom_words()
         if self._permission_timer:
             self._permission_timer.invalidate()
@@ -791,13 +861,140 @@ class SettingsWindowController(NSObject):
             return
         words = self._custom_words_field.objectValue()
         if isinstance(words, (list, tuple, NSArray)):
-            self._prefs.custom_words = join_words(words)
+            words = split_words(join_words(words))
         else:
-            self._prefs.custom_words = join_words(split_words(self._custom_words_field.stringValue()))
+            words = split_words(self._custom_words_field.stringValue())
+        loaded = self._custom_words_loaded
+        if words != loaded:
+            current = split_words(self._prefs.custom_words)
+            if current != loaded:
+                # Words changed elsewhere since the field was filled (quick
+                # add, dictionary sheet): apply only the user's own edits.
+                words = [x for x in current if x in words or x not in loaded] + [
+                    x for x in words if x not in current and x not in loaded
+                ]
+            try:
+                self._prefs.save_spelling_words(join_words(words))
+            except (ValueError, OSError):
+                # Never place user vocabulary or Keychain errors in NSLog.
+                alert = NSAlert.alloc().init()
+                alert.setMessageText_(w("err.save"))
+                alert.setInformativeText_(w("err.invalid"))
+                alert.runModal()
+        self._load_custom_words()
+
+    @objc.python_method
+    def _load_custom_words(self):
+        """Fill the token field from preferences, the single source of truth."""
+        self._custom_words_loaded = split_words(self._prefs.custom_words)
+        if self._custom_words_field is not None:
+            self._custom_words_field.setObjectValue_(self._custom_words_loaded)
+        self._refresh_dictionary_count()
+        self._refit_custom_words()
+
+    @objc.python_method
+    def _refit_custom_words(self):
+        if self._custom_words_field is not None:
+            self._custom_words_field.invalidateIntrinsicContentSize()
+        if (self._window is not None and self._current_tab == _TAB_LANGUAGE
+                and self._window.contentView() is self._panes.get(_TAB_LANGUAGE)):
+            self._fit_window(animate=False)
+
+    @objc.python_method
+    def _refresh_dictionary_count(self):
+        if self._dictionary_count is not None:
+            entries = self._prefs.dictionary_entries or []
+            locked = bool(getattr(self._prefs, "dictionary_unavailable", False))
+            self._dictionary_count.setStringValue_(
+                w("dict.locked") if locked else w("dict.count", n=sum(e["kind"] != "word" for e in entries))
+            )
+            if self._custom_words_field is not None:
+                self._custom_words_field.setEnabled_(not locked)
+
+    # --- Writing ---
+
+    def refreshWritingSettings(self):
+        """Re-read writing preferences changed outside this window.
+
+        Call after a word is added by shortcut or a learned entry is accepted,
+        so the token field and switches never write stale values back.
+        """
+        field = self._custom_words_field
+        if field is not None and field.currentEditor() is not None:
+            # Mid-edit: keep the user's typing; the save merges on commit.
+            self._refresh_dictionary_count()
+        else:
+            self._load_custom_words()
+        self._refresh_writing_controls()
+        if self._dictionary_sheet is not None:
+            self._dictionary_sheet.reload()
+        if self._profiles_sheet is not None:
+            self._profiles_sheet.reload()
+
+    @objc.python_method
+    def _refresh_writing_controls(self):
+        for name, control in self._writing_switches.items():
+            control.setState_(1 if getattr(self._prefs, name) else 0)
+        self._refresh_dictionary_count()
+
+    @objc.python_method
+    def _notify_writing_changed(self):
+        delegate = NSApp.delegate()
+        if delegate is not None and hasattr(delegate, "writingSettingsChanged"):
+            delegate.writingSettingsChanged()
+
+    @objc.typedSelector(b"v@:@")
+    def writingToggleChanged_(self, sender):
+        name = _WRITING_TOGGLES[sender.tag()]
+        enabled = sender.state() == 1
+        setattr(self._prefs, name, enabled)
+        self._refresh_writing_controls()
+        self._notify_writing_changed()
+
+    @objc.typedSelector(b"v@:@")
+    def manageDictionary_(self, _sender):
+        # Commit pending token edits first so the sheet starts from saved words.
+        self._window.makeFirstResponder_(None)
+        self._save_custom_words()
+        if getattr(self._prefs, "dictionary_unavailable", False):
+            return
+        if self._dictionary_sheet is None:
+            self._dictionary_sheet = (
+                DictionarySheetController.alloc().initWithPreferences_onChange_(
+                    self._prefs, self._load_custom_words
+                )
+            )
+        self._dictionary_sheet.present(self._window)
+
+    @objc.typedSelector(b"v@:@")
+    def manageAppProfiles_(self, _sender):
+        if self._profiles_sheet is None:
+            self._profiles_sheet = (
+                AppProfilesSheetController.alloc().initWithPreferences_onChange_(
+                    self._prefs, None
+                )
+            )
+        self._profiles_sheet.present(self._window)
 
     @objc.typedSelector(b"v@:@")
     def pollPermissions_(self, timer):
-        self._update_permissions()
+        if self._current_tab == _TAB_MODEL:
+            self._update_permissions()
+        elif self._current_tab == _TAB_AUDIO:
+            self._mic_card.refresh()
+
+    @objc.typedSelector(b"v@:@")
+    def showTour_(self, _sender):
+        delegate = NSApp.delegate()
+        if delegate is not None and hasattr(delegate, "showTour"):
+            delegate.showTour()
+
+    @objc.python_method
+    def refreshShortcuts(self):
+        """Shortcuts can also be changed in the tour."""
+        for field in (self._shortcut_field, self._ptt_shortcut_field):
+            field._update_display()
+        self._update_hotkey_display()
 
     def _update_hotkey_display(self):
         delegate = NSApp.delegate()
@@ -811,23 +1008,6 @@ class SettingsWindowController(NSObject):
             self._ptt_shortcut_field.startCapture()
         else:
             self._shortcut_field.startCapture()
-
-    @objc.typedSelector(b"v@:@")
-    def changeRetractShortcut_(self, sender):
-        self._retract_shortcut_field.startCapture()
-
-    @objc.typedSelector(b"v@:@")
-    def retractShortcutToggled_(self, sender):
-        self._prefs.retract_last_dictation_enabled = sender.state() == 1
-        self._refresh_retract_controls()
-
-    @objc.typedSelector(b"v@:@")
-    def micChanged_(self, sender):
-        index = sender.indexOfSelectedItem()
-        if index <= 0:
-            self._prefs.mic_device = None
-        else:
-            self._prefs.mic_device = self._mic_device_ids[index]
 
     @objc.typedSelector(b"v@:@")
     def uiLanguageChanged_(self, sender):
@@ -853,11 +1033,11 @@ class SettingsWindowController(NSObject):
             delegate.invalidateSettingsWindow()
 
         if response == NSAlertFirstButtonReturn:
-            # Restart the app
-            import subprocess
+            # Restart after this process exits so the single-instance check passes.
             from Foundation import NSBundle
+            from scrivo.install_disk import _open_after_exit
             bundle = NSBundle.mainBundle().bundlePath()
-            subprocess.Popen(["/usr/bin/open", "-n", bundle])
+            _open_after_exit(bundle)
             NSApp.terminate_(None)
 
     @objc.typedSelector(b"v@:@")
@@ -907,24 +1087,14 @@ class SettingsWindowController(NSObject):
                 return bool(enabled)
         return bool(self._prefs.auto_update_check)
 
+    def controlTextDidChange_(self, notification):
+        if notification.object() == self._custom_words_field:
+            self._refit_custom_words()
+
     def controlTextDidEndEditing_(self, notification):
         field = notification.object()
         if field == self._custom_words_field:
             self._save_custom_words()
-
-    @objc.typedSelector(b"v@:@")
-    def openAccessibility_(self, sender):
-        url = NSURL.URLWithString_(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        )
-        NSWorkspace.sharedWorkspace().openURL_(url)
-
-    @objc.typedSelector(b"v@:@")
-    def openMicrophonePrivacy_(self, sender):
-        url = NSURL.URLWithString_(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-        )
-        NSWorkspace.sharedWorkspace().openURL_(url)
 
     def _refresh_login_checkbox(self):
         if self._login_checkbox is None:
@@ -940,19 +1110,6 @@ class SettingsWindowController(NSObject):
         actual_state = launch_at_login.is_registered()
         self._prefs.launch_at_login = actual_state
         self._login_checkbox.setState_(1 if actual_state else 0)
-
-    def _refresh_retract_controls(self):
-        enabled = bool(self._prefs.retract_last_dictation_enabled)
-        if self._retract_checkbox is not None:
-            self._retract_checkbox.setState_(1 if enabled else 0)
-        if self._retract_shortcut_field is not None:
-            self._retract_shortcut_field.setEnabled_(enabled)
-        if self._retract_change_btn is not None:
-            self._retract_change_btn.setEnabled_(enabled)
-        if not enabled and self._retract_shortcut_field is not None:
-            self._retract_shortcut_field.setToolTip_(None)
-        elif self._retract_shortcut_field is not None:
-            self._retract_shortcut_field.setToolTip_(t("widgets.record_hint"))
 
     @objc.typedSelector(b"v@:@")
     def startSoundChanged_(self, sender):
@@ -1081,7 +1238,7 @@ class SettingsWindowController(NSObject):
 
     @objc.python_method
     def _refresh_release_if_stale(self):
-        if self._checking or not self._auto_update_check_enabled():
+        if IS_BETA or self._checking or not self._auto_update_check_enabled():
             return
         last = release_check.last_result()
         if last is None or time.time() - last.checked_at > RECHECK_SECONDS:
@@ -1089,6 +1246,8 @@ class SettingsWindowController(NSObject):
 
     @objc.python_method
     def _start_release_check(self):
+        if IS_BETA:
+            return
         self._checking = True
         self._show_release(release_check.last_result())
         release_check.check_in_background(self._release_check_done)

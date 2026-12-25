@@ -19,21 +19,27 @@ from AppKit import (
     NSWorkspace,
 )
 from AppKit import NSTimer
-from Foundation import NSLog, NSURL
-import ApplicationServices
+from Foundation import NSLog, NSURL, NSOperationQueue
 
-from scrivo import APP_BUNDLE_IDENTIFIER
+from scrivo import APP_BUNDLE_IDENTIFIER, APP_NAME, IS_BETA, STABLE_BUNDLE_IDENTIFIER
 from scrivo.locales import t
 from scrivo.preferences import Preferences
 from scrivo.status_bar import StatusBarController
 from scrivo.hotkey import HotkeyManager
-from scrivo.recovery import PendingClick, RecentMenu, RecordingFocus, capture, select_for_retract
+from scrivo.recovery import PendingClick, RecentMenu, RecordingFocus, capture
 from scrivo.widgets import format_shortcut
 from scrivo.overlay import OverlayController
-from scrivo.onboarding import OnboardingWindowController
-from scrivo import launch_at_login, transcriber, sounds, timing_log, updater
-from scrivo.recorder import Recorder
-from scrivo.clipboard import delete_selection, paste_and_restore
+from scrivo.onboarding import TOUR_VERSION, OnboardingWindowController
+from scrivo import install_disk, launch_at_login, permissions, samples, transcriber, sounds, timing_log, updater
+from scrivo.audio_devices import input_lease, selected_name
+from scrivo.permissions import Mic, label
+from scrivo.recorder import InputBusy, NoInput, Recorder
+from scrivo.clipboard import paste_and_restore
+from scrivo.dictionary import CorrectionTracker, make_entry
+from scrivo.ducking import Ducker
+from scrivo.editing import CorrectionWatch
+from scrivo.writing import WritingSession
+from scrivo.writing_labels import w
 
 
 class AppDelegate(NSObject):
@@ -42,7 +48,9 @@ class AppDelegate(NSObject):
         if self is None:
             return None
         self._prefs = Preferences()
-        self._recorder = Recorder()
+        self._recorder = Recorder(lease=input_lease)
+        self._ducker = Ducker(lambda: self._prefs.duck_enabled)
+        self._manual_copy = False
         # Transcribes the current recording while it is still being made.
         self._live = None
         self._recording = False
@@ -64,11 +72,22 @@ class AppDelegate(NSObject):
         self._status_bar = None
         self._hotkey = None
         self._settings_wc = None
+        self._tour_wc = None  # the tour, seen again from Settings
+        self._samples = samples.SampleStore()
+        self._sample_ok = False
         self._load_retries = 0
         self._onboarding_wc = None
         self._updater = updater.SparkleUpdater()
         self._last_dictation_text = None
         self._last_dictation_target = None
+        self._writing = None
+        self._recent_protected = False
+        self._last_protected = False
+        self._corrections = CorrectionTracker()
+        self._watch = CorrectionWatch()
+        self._suggestions = []
+        self._card_due = False
+        self._learning_generation = 0
         self._pending = None
         self._pending_timer = None
         # Idle unload: a one-shot timer that releases the model after the
@@ -87,15 +106,26 @@ class AppDelegate(NSObject):
 
         self._status_bar = StatusBarController.alloc().initWithDelegate_(self)
         self._overlay = OverlayController.alloc().init()
+        self._overlay.input_meter = self._recorder
         self._overlay.on_hold_closed = self._cancel_pending
+        self._overlay.on_suggestion = self._suggestion_answered
+        self._restore_learning()
         self._recent = RecentMenu.alloc().initWithMenu_(self._status_bar._menu)
         self._recent.on_clear = self._clear_recent
         self._recent.on_copy = self._copied_recent
-        self._updater.start()
+        if not IS_BETA:
+            self._updater.start()
         launch_at_login.ensure_registered(self._prefs.launch_at_login)
+        self._ducker.recover()
+        install_disk.eject_after_install()
 
-        if not self._prefs.onboarding_completed or not transcriber.is_model_cached(self._prefs.model_id):
+        # A beta copies the stable app's settings, so "completed" isn't its own.
+        # People updating the stable app have been through setup: no tour.
+        if (not self._prefs.onboarding_completed
+                or (IS_BETA and self._prefs.tour_version < TOUR_VERSION)
+                or not transcriber.is_model_cached(self._prefs.model_id)):
             self._prefs.onboarding_completed = False
+            self._status_bar.setStatus_("waiting_permissions")
             self._onboarding_wc = (
                 OnboardingWindowController.alloc()
                 .initWithPreferences_statusBar_onComplete_(
@@ -109,75 +139,59 @@ class AppDelegate(NSObject):
             self._check_permissions()
 
     def _onboarding_finished(self):
-        """Called when onboarding wizard completes."""
-        self._hotkey = HotkeyManager(self)
+        self._onboarding_wc = None
+        self._start_hotkey()
+
+    def _check_permissions(self):
+        access = permissions.read()
+        if access.ready:
+            self._all_permissions_granted()
+        else:
+            self._recover_permissions(self._all_permissions_granted)
+
+    @objc.python_method
+    def _recover_permissions(self, resume, *, shortcut_failed=False):
+        """One visible guide, no overlapping system prompts or blind polling."""
+        if self._onboarding_wc is not None:
+            self._onboarding_wc.show()
+            return
+        if self._tour_wc is not None:
+            self._tour_wc._finish()  # one window at a time; access comes first
+        self._status_bar.setStatus_("waiting_permissions")
+        self._onboarding_wc = (
+            OnboardingWindowController.alloc()
+            .initWithPreferences_statusBar_onComplete_(self._prefs, self._status_bar, resume)
+        )
+        self._onboarding_wc.show_permissions(shortcut_failed=shortcut_failed)
+
+    def _start_hotkey(self):
+        self._onboarding_wc = None
+        if not permissions.read().ready:
+            self._recover_permissions(self._start_hotkey)
+            return
+        if not self.connectShortcut():
+            # A positive AX check alone doesn't prove a shortcut tap works.
+            self._recover_permissions(self._start_hotkey, shortcut_failed=True)
+            return
         self._status_bar.setStatus_("ready")
         self._schedule_idle_unload()
         NSLog("Scrivo ready.")
 
-    def _check_permissions(self):
-        """Check all permissions and prompt user step by step."""
-        import AVFoundation
-
-        ax_ok = ApplicationServices.AXIsProcessTrustedWithOptions(
-            {ApplicationServices.kAXTrustedCheckOptionPrompt: False}
-        )
-        mic_status = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
-            AVFoundation.AVMediaTypeAudio
-        )
-        mic_ok = mic_status == 3  # Authorized
-
-        if ax_ok and mic_ok:
-            self._all_permissions_granted()
-            return
-
-        # Build permission prompt
-        missing = []
-        if not ax_ok:
-            missing.append(t("alerts.permissions_required.accessibility"))
-        if not mic_ok:
-            missing.append(t("alerts.permissions_required.microphone"))
-
-        alert = NSAlert.alloc().init()
-        alert.setMessageText_(t("alerts.permissions_required.title"))
-        alert.setInformativeText_(
-            t("alerts.permissions_required.message", permissions="\n".join(missing))
-        )
-        alert.addButtonWithTitle_(t("common.grant"))
-        alert.runModal()
-
-        # Request accessibility first if needed
-        if not ax_ok:
-            ApplicationServices.AXIsProcessTrustedWithOptions(
-                {ApplicationServices.kAXTrustedCheckOptionPrompt: True}
-            )
-
-        # Request microphone if needed
-        if not mic_ok and mic_status == 0:  # NotDetermined
-            AVFoundation.AVCaptureDevice.requestAccessForMediaType_completionHandler_(
-                AVFoundation.AVMediaTypeAudio, lambda granted: None
-            )
-
-        # Poll until all permissions granted
-        self._status_bar.setStatus_("waiting_permissions")
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            2.0, self, "pollPermissions:", None, True
-        )
-
-    @objc.typedSelector(b"v@:@")
-    def pollPermissions_(self, timer):
-        import AVFoundation
-        ax_ok = ApplicationServices.AXIsProcessTrustedWithOptions(
-            {ApplicationServices.kAXTrustedCheckOptionPrompt: False}
-        )
-        mic_ok = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
-            AVFoundation.AVMediaTypeAudio
-        ) == 3
-        if ax_ok and mic_ok:
-            timer.invalidate()
-            self._all_permissions_granted()
+    @objc.python_method
+    def connectShortcut(self):
+        if not permissions.read().ready or self._recording or self._busy:
+            return False
+        if self._hotkey is None:
+            shortcut = HotkeyManager(self)
+            if not shortcut.available:
+                return False
+            self._hotkey = shortcut
+        if not self._hotkey.available:
+            return False
+        return True
 
     def _all_permissions_granted(self):
+        self._onboarding_wc = None
         self._status_bar.setStatus_("loading_model")
         threading.Thread(target=self._load_model, daemon=True).start()
 
@@ -215,10 +229,7 @@ class AppDelegate(NSObject):
     @objc.typedSelector(b"v@:@")
     def modelDidLoad_(self, _):
         self._load_retries = 0
-        self._hotkey = HotkeyManager(self)
-        self._status_bar.setStatus_("ready")
-        self._schedule_idle_unload()
-        NSLog("Scrivo ready.")
+        self._start_hotkey()
 
     # --- Idle model unload ---
 
@@ -286,6 +297,21 @@ class AppDelegate(NSObject):
             else:
                 self._stop_recording()
 
+    @objc.python_method
+    def useSystemInput(self):
+        """An explicit choice, never an automatic switch during a take."""
+        if self._recording or self._busy or not self._prefs.mic_device:
+            return False
+        self._prefs.mic_device = None
+        if self._settings_wc is not None:
+            self._settings_wc.refreshInputSelection()
+        return True
+
+    @objc.python_method
+    def inputSelectionChanged(self):
+        self._status_bar.setMicDisplay_(selected_name(self._prefs.mic_device))
+        self._status_bar.setInputIssue_(None)
+
     def startRecordingPTT(self):
         """Push-to-talk key pressed: begin capturing right away, quietly.
 
@@ -307,6 +333,7 @@ class AppDelegate(NSObject):
             if not self._recording or self._ptt_revealed:
                 return
             self._ptt_revealed = True
+            self._ducker.start()
         sounds.play(self._prefs.sound_start, self._prefs.start_volume)
         self.performSelectorOnMainThread_withObject_waitUntilDone_(
             "showRecordingUI:", None, False
@@ -334,23 +361,55 @@ class AppDelegate(NSObject):
     def _clear_recent(self):
         self._cancel_pending()
         self._last_dictation_text = None
+        self._last_dictation_target = None
+        self._reset_learning()
         if not self._recording and not self._busy:
             self._overlay.dismiss()
+
+    @objc.python_method
+    def _keep_sample(self, take, text, writing):
+        """Beta, opt-in: keep this take unless a password could be involved."""
+        try:
+            app = writing.app if writing else ""
+            if (not self._sample_ok or not writing or writing.expanded
+                    or not samples.allowed(self._prefs, app) or samples.secure_input()):
+                return
+            self._samples.add(transcriber.resample(*take), text, app, self._prefs.model_id)
+        except Exception as e:
+            NSLog(f"Scrivo: sample not kept ({type(e).__name__})")
 
     def _start_recording(self, quiet=False):
         """Called with _lock held. quiet=True skips the start sound and the
         overlay; revealRecordingPTT shows them later."""
+        if permissions.microphone() != Mic.ALLOWED:
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "showInputIssue:", "mic_off", False)
+            return
         self._recording = True
+        self._watch.cancel()
         if self._pending is not None:
             self._pending = None
             self.performSelectorOnMainThread_withObject_waitUntilDone_(
                 "syncClickMonitor:", None, False)
         # AX calls to a slow editor must not block microphone start or key-up.
         self._focus = RecordingFocus()
-        self._focus.start()
+        # An app Scrivo may not control gets no editor reads, click
+        # monitoring, or synthetic events. Keep the result for explicit copy.
+        try:
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            bundle_id = str(front.bundleIdentifier() or "") if front else ""
+            self._manual_copy = not (bundle_id and permissions.can_control(bundle_id))
+        except Exception:
+            bundle_id = ""
+            self._manual_copy = True
+        if not self._manual_copy:
+            self._focus.start()
+        self._sample_ok = (not self._manual_copy and samples.allowed(self._prefs, bundle_id)
+                           and not samples.secure_input())
         self._cancel_idle_timer()
         self._reload_model_in_background()
         if not quiet:
+            self._ducker.start()
             sounds.play(self._prefs.sound_start, self._prefs.start_volume)
             self.performSelectorOnMainThread_withObject_waitUntilDone_(
                 "showRecordingUI:", None, False
@@ -366,24 +425,36 @@ class AppDelegate(NSObject):
                 device=self._prefs.mic_device,
                 level_callback=level_cb,
             )
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "updateMicDisplay:", self._recorder.last_device_name, False)
         except RuntimeError as e:
+            self._ducker.stop()
             self._focus.stop()
             self._recording = False
             self.performSelectorOnMainThread_withObject_waitUntilDone_(
-                "showErrorUI:", str(e), False
+                "updateMicDisplay:", selected_name(self._prefs.mic_device), False)
+            issue = ("mic_busy" if isinstance(e, InputBusy) else
+                     "no_signal" if isinstance(e, NoInput) else "start_error")
+            self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                "showInputIssue:", issue, False
             )
             return
 
         # Start transcribing what is being said right away, so that only the
         # last second or two is left to do when the key is released.
+        try:
+            self._writing = WritingSession(self._prefs, bundle_id)
+        except Exception:
+            self._writing = None
         self._live = transcriber.LiveTranscription(
-            self._prefs, self._recorder.snapshot, seconds=self._recorder.seconds
-        )
+            self._writing or self._prefs, self._recorder.snapshot, seconds=self._recorder.seconds)
         self._live.start()
 
     def _discard_recording(self):
         """Stop the microphone and throw the take away (stray tap, cancel)."""
+        self._ducker.stop()
         self._focus.stop()
+        self._writing = None
         live, self._live = self._live, None
         if live is not None:
             live.cancel()
@@ -396,12 +467,13 @@ class AppDelegate(NSObject):
         # Called with _lock held. Mark busy until transcription+paste completes
         # so a new recording can't start and race the in-flight clipboard swap.
         stopped_at = time.monotonic()
+        self._ducker.stop()
         self._focus.stop()
         self._recording = False
         self._busy = True
         # Remember a click even if the last ASR pass hasn't finished yet.
         seconds = self._prefs.click_paste_seconds
-        if seconds and self._focus.origin is not None:
+        if not self._manual_copy and seconds and self._focus.origin is not None:
             self._pending = PendingClick(self._focus.origin, stopped_at + seconds)
         live, self._live = self._live, None
         if live is not None:
@@ -421,16 +493,11 @@ class AppDelegate(NSObject):
         ).start()
 
     def _log_recording_diagnostics(self, take):
-        """Log which mic captured the take and how loud it was."""
-        device = self._recorder.last_device_name or "?"
+        """Keep only the peak and duration in the diagnostic log."""
         peak = self._recorder.last_peak_level
         seconds = len(take[0]) / take[1] if take else 0.0
         # The device name can identify the user; keep it out of the system log.
         NSLog(f"Scrivo recording: peak_level={peak:.3f} seconds={seconds:.2f}")
-        # Reflect the device actually used in the menu bar.
-        self.performSelectorOnMainThread_withObject_waitUntilDone_(
-            "updateMicDisplay:", device, False
-        )
 
     def _keep_last_recording(self, take):
         """Debug aid (hidden pref): save the take as last-recording.wav."""
@@ -443,7 +510,7 @@ class AppDelegate(NSObject):
             return
         try:
             from scrivo.recorder import write_wav
-            log_dir = os.path.expanduser("~/Library/Logs/Scrivo")
+            log_dir = timing_log.LOG_DIR
             os.makedirs(log_dir, exist_ok=True)
             write_wav(os.path.join(log_dir, name), take[0], take[1])
         except Exception as e:
@@ -451,19 +518,23 @@ class AppDelegate(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def updateMicDisplay_(self, device_name):
-        self._status_bar.setMicDisplay_(str(device_name))
+        self._status_bar.setMicDisplay_(device_name)
 
     def _transcribe_and_paste(self, live, stopped_at: float):
         take = None
+        writing, self._writing = self._writing, None
         try:
             take = self._recorder.finish()
             capture = self._recorder.capture_stats()
-            if take is None:
+            # Core Audio can return a running stream with no callbacks, or
+            # valid blocks containing only zeros. Neither is a usable take.
+            # Do not discard soft speech based on a volume threshold.
+            if take is None or self._recorder.last_peak_level == 0:
                 if live is not None:
                     live.cancel()
                 self._log_recording_diagnostics(take)
                 self.performSelectorOnMainThread_withObject_waitUntilDone_(
-                    "transcriptionComplete:", None, False
+                    "showInputIssue:", "no_signal" if take is None else "no_sound", False
                 )
                 return
 
@@ -475,7 +546,7 @@ class AppDelegate(NSObject):
                 transcriber.ensure_loaded(self._prefs)
                 model_wait_ms = (time.monotonic() - started) * 1000
                 text = transcriber.transcribe_audio(
-                    transcriber.resample(*take), self._prefs
+                    transcriber.resample(*take), writing or self._prefs
                 )
             transcribed = time.monotonic()
 
@@ -487,12 +558,25 @@ class AppDelegate(NSObject):
                 )
 
             if text:
+                self._recent_protected = not writing or writing.expanded or writing.protected
                 self._recent.entries.appendleft(text)
                 self._last_dictation_text = None
-                self._deliver(text, self._focus.result(), pasted)
+                if self._manual_copy:
+                    self.performSelectorOnMainThread_withObject_waitUntilDone_(
+                        "holdDictation:", text, False)
+                else:
+                    self._deliver(text, self._focus.result(), pasted)
+                # origin is None for password fields and unreadable windows.
+                if self._sample_ok and self._focus.origin is not None:
+                    threading.Thread(target=self._keep_sample, args=(take, text, writing),
+                                     daemon=True).start()
             else:
+                if self._recorder.last_block_time and stopped_at - self._recorder.last_block_time > 1.5:
+                    issue = "disconnected"
+                else:
+                    issue = "quiet" if self._recorder.last_peak_level < 0.004 else "no_speech"
                 self.performSelectorOnMainThread_withObject_waitUntilDone_(
-                    "transcriptionComplete:", None, False
+                    "showInputIssue:", issue, False
                 )
             self._log_recording_diagnostics(take)
         except Exception as e:
@@ -510,18 +594,28 @@ class AppDelegate(NSObject):
 
     @objc.python_method
     def _deliver(self, text, target, pasted, explicit=False, tap=False):
+        delivered = [target]
+
         def safe():
             current = capture(require_editor=True) if tap else capture()
             if tap and (current is None or not current.editable):
                 return False
-            return target is not None and target.matches(current, explicit=explicit)
+            ok = (target is not None and target.matches(current, explicit=explicit)
+                  and permissions.can_control(current.bundle_id))
+            if ok and current is not None and current.field is not None:
+                delivered[0] = current
+            return ok
 
-        if not safe() or not paste_and_restore(text, after_paste=pasted, guard=safe):
+        def posted():
+            try:
+                self._remember_delivery(text, delivered[0], retry=tap)
+            finally:
+                pasted()
+
+        if not safe() or not paste_and_restore(text, after_paste=posted, guard=safe):
             self.performSelectorOnMainThread_withObject_waitUntilDone_(
                 "holdDictation:", text, False
             )
-        else:
-            self._last_dictation_target = target
 
     @objc.python_method
     def inputClicked(self, pending, point):
@@ -569,13 +663,13 @@ class AppDelegate(NSObject):
         def safe():
             current = capture(require_editor=True)
             return (pending.accepts(current) and target.matches(current)
-                    and self._pending is pending and sequence == pending.sequence)
+                    and self._pending is pending and sequence == pending.sequence
+                    and permissions.can_control(current.bundle_id))
 
         try:
             if safe() and paste_and_restore(pending.text, guard=safe):
                 timing_log.append("click_paste=posted")
-                self._last_dictation_text = pending.text
-                self._last_dictation_target = target
+                self._remember_delivery(pending.text, target)
                 self.performSelectorOnMainThread_withObject_waitUntilDone_(
                     "transcriptionComplete:", pending.text, False)
                 return
@@ -662,7 +756,7 @@ class AppDelegate(NSObject):
             hint = t("overlay.click_to_paste", seconds=seconds)
         else:
             self._cancel_pending()
-            if self._prefs.recording_mode == "hold":
+            if self._prefs.recording_mode == "hold" and not self._manual_copy:
                 key = format_shortcut(self._prefs.ptt_hotkey_keycode, self._prefs.ptt_hotkey_modifiers)
                 hint = t("overlay.tap_to_retry", hotkey=key)
             else:
@@ -685,6 +779,7 @@ class AppDelegate(NSObject):
                 generate_ms=stats.get("generate_ms"),
                 tokens=stats.get("tokens"),
                 numbers_ms=stats.get("numbers_ms"),
+                writing_ms=stats.get("writing_ms"),
                 passes=stats.get("passes"),
                 background_ms=stats.get("background_ms"),
                 final_generated=stats.get("final_generated"),
@@ -703,6 +798,7 @@ class AppDelegate(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def showRecordingUI_(self, _):
+        self._status_bar.setInputIssue_(None)
         self._stop_pending_timer()
         self._overlay.showRecording()
         self._status_bar.setStatus_("recording")
@@ -728,6 +824,11 @@ class AppDelegate(NSObject):
         self._status_bar.setRecording_(False)
 
     @objc.typedSelector(b"v@:@")
+    def showInputIssue_(self, issue):
+        self._status_bar.setInputIssue_(issue)
+        self.showErrorUI_(label(str(issue)))
+
+    @objc.typedSelector(b"v@:@")
     def showErrorUI_(self, message):
         self._cancel_pending()
         with self._lock:
@@ -745,6 +846,7 @@ class AppDelegate(NSObject):
         self._overlay.dismiss()
         self._status_bar.setStatus_("ready")
         self._schedule_idle_unload()
+        self._show_card()
 
     def cancelRecording(self):
         """Cancel recording: stop mic, discard audio, dismiss overlay."""
@@ -768,31 +870,174 @@ class AppDelegate(NSObject):
         self._status_bar.setRecording_(False)
         self._schedule_idle_unload()
 
-    def retractLastDictation(self):
-        text = self._last_dictation_text
-        if (
-            not self._prefs.retract_last_dictation_enabled
-            or not text
-            or self._recording
-        ):
-            return
+    # --- Local writing tools ---
 
-        # Only delete what can be proven to still be our text in the same
-        # field; anything uncertain leaves the document untouched.
-        if select_for_retract(self._last_dictation_target, text):
-            delete_selection()
-        self._last_dictation_text = None
-        self._last_dictation_target = None
+    @objc.python_method
+    def _remember_delivery(self, text, target, *, retry=False):
+        self._last_dictation_target = target
+        self._last_dictation_text = text
+        self._last_protected = self._recent_protected
+        if not retry and not self._last_protected and self._prefs.auto_learn_enabled:
+            generation = self._learning_generation
+            def on_edit(before, after):
+                if generation != self._learning_generation or not self._prefs.auto_learn_enabled:
+                    return
+                offers = self._corrections.observe(before, after, known=[
+                    e["source" if e["kind"] == "word" else "target"]
+                    for e in self._prefs.dictionary_entries if e["kind"] != "snippet"])
+                NSOperationQueue.mainQueue().addOperationWithBlock_(
+                    lambda: self._learned(offers, generation))
+            try:
+                self._watch.start(target, text, on_edit)
+            except Exception:
+                # An optional AX observer must never invalidate a successful paste.
+                self._watch.cancel()
+
+    @objc.python_method
+    def _learned(self, offers, generation):
+        if generation != self._learning_generation or not self._prefs.auto_learn_enabled:
+            return
+        for pair in offers:
+            self._offer_correction(pair, generation)
+        self._save_learning()
+        self._card_due = self._card_due or bool(offers)
+        self._show_card()
+
+    @objc.python_method
+    def _show_card(self):
+        """Dictating again right after a fix is common. Wait for that take."""
+        if (self._card_due and self._suggestions
+                and not (self._busy or self._recording or self._pending)):
+            self._card_due = False
+            self._overlay.suggest(self._suggestions[0])
+
+    @objc.python_method
+    def _save_learning(self):
+        try:
+            self._prefs.learning_state = dict(
+                self._corrections.state(), offers=[list(p) for p in self._suggestions])
+        except OSError:
+            pass  # A locked Keychain only means the count starts again next time.
+
+    @objc.python_method
+    def _restore_learning(self):
+        state = self._prefs.learning_state if self._prefs.auto_learn_enabled else None
+        if not isinstance(state, dict):
+            return
+        self._corrections.restore(state)
+        for pair in state.get("offers") or ():
+            if isinstance(pair, list) and len(pair) == 2 and all(isinstance(x, str) for x in pair):
+                self._offer_correction(tuple(pair), self._learning_generation)
+
+    @objc.python_method
+    def _suggestion_answered(self, accepted):
+        """The card shows the first suggestion. Continue with the next one."""
+        if self._suggestions:
+            self._decide_correction(self._suggestions[0], accepted)
+            if self._suggestions and not (self._busy or self._recording):
+                self._overlay.suggest(self._suggestions[0])
+
+    @objc.python_method
+    def _reset_learning(self):
+        self._learning_generation += 1
+        self._watch.cancel()
+        self._corrections.clear()
+        if self._suggestions:
+            self._suggestions.clear()
+            self._status_bar.show_suggestion(None)
+            self._overlay.hide_suggestion()
+        self._prefs.learning_state = None
+
+    def writingSettingsChanged(self):
+        if not self._prefs.auto_learn_enabled:
+            self._reset_learning()
+
+    @objc.python_method
+    def _offer_correction(self, pair, generation):
+        if generation != self._learning_generation or not self._prefs.auto_learn_enabled:
+            return
+        if self._has_entry(pair):
+            return
+        if pair not in self._suggestions and len(self._suggestions) < 8:
+            self._suggestions.append(pair)
+        self._status_bar.show_suggestion(self._suggestions[0])
+
+    @objc.python_method
+    def _has_entry(self, pair):
+        """("", word) proposes a word; anything else proposes a replacement."""
+        source, target = (s.casefold() for s in pair)
+        if source:
+            return any(e["kind"] == "replacement" and e["source"].casefold() == source
+                       for e in self._prefs.dictionary_entries)
+        return any(e["source" if e["kind"] == "word" else "target"].casefold() == target
+                   for e in self._prefs.dictionary_entries if e["kind"] != "snippet")
+
+    @objc.python_method
+    def _add_entry(self, kind, source, target="", origin="manual"):
+        try:
+            entries = self._prefs.dictionary_entries
+            entries.append(make_entry(kind, source, target, origin))
+            self._prefs.dictionary_entries = entries
+        except (ValueError, OSError) as error:
+            alert = NSAlert.alloc().init()
+            if getattr(self._prefs, "dictionary_unavailable", False):
+                alert.setMessageText_(w("dict.locked"))
+            else:
+                alert.setMessageText_(w("err.save" if isinstance(error, OSError) else "err.invalid"))
+            alert.runModal()
+            return False
+        if self._settings_wc is not None:
+            self._settings_wc.refreshWritingSettings()
+        return True
+
+    @objc.typedSelector(b"v@:@")
+    def approveCorrection_(self, sender):
+        self._overlay.hide_suggestion()
+        self._decide_correction(tuple(sender.representedObject()), True)
+
+    @objc.typedSelector(b"v@:@")
+    def dismissCorrection_(self, sender):
+        self._overlay.hide_suggestion()
+        self._decide_correction(tuple(sender.representedObject()), False)
+
+    @objc.python_method
+    def _decide_correction(self, pair, accepted):
+        if pair not in self._suggestions or not self._prefs.auto_learn_enabled:
+            return
+        if accepted and not self._has_entry(pair):
+            entry = ("replacement", *pair) if pair[0] else ("word", pair[1])
+            if not self._add_entry(*entry, origin="learned"):
+                return
+        self._corrections.dismiss(*pair)
+        self._remove_suggestion(pair)
+        self._save_learning()
+
+    @objc.python_method
+    def _remove_suggestion(self, pair):
+        self._suggestions.remove(pair)
+        self._status_bar.show_suggestion(self._suggestions[0] if self._suggestions else None)
+
+    def applicationWillTerminate_(self, _notification):
+        self._ducker.close()
+        self._watch.cancel()
+        try:
+            self._prefs.flush_usage()
+        except (OSError, ValueError):
+            pass
 
     # --- Update check ---
 
     def checkForUpdates(self):
         """Called from menu bar item click."""
+        if IS_BETA:
+            return
         if not self._updater.check_for_updates():
             self._open_external_url(updater.REPOSITORY_RELEASES_URL)
 
     def autoUpdateCheckEnabled(self) -> bool | None:
         """Return Sparkle's automatic-check setting if Sparkle is available."""
+        if IS_BETA:
+            return False
         return self._updater.automatically_checks_for_updates()
 
     @objc.python_method
@@ -819,12 +1064,50 @@ class AppDelegate(NSObject):
         self._open_external_url(str(url))
 
     def openSettings(self):
+        if self._onboarding_wc is not None and self._onboarding_wc._permissions_only:
+            self._onboarding_wc.show()
+            return
         from scrivo.settings import SettingsWindowController
         if self._settings_wc is None:
             self._settings_wc = SettingsWindowController.alloc().initWithPreferences_(self._prefs)
         self._settings_wc.showWindow_(None)
         self._settings_wc.window().makeKeyAndOrderFront_(None)
         NSApp.activateIgnoringOtherApps_(True)
+
+    @objc.python_method
+    def showTour(self):
+        """The tour again, for someone who is already set up."""
+        if self._onboarding_wc is not None:
+            self._onboarding_wc.show()
+            return
+        if self._tour_wc is not None:
+            self._tour_wc.show()
+            return
+        self._tour_wc = (
+            OnboardingWindowController.alloc()
+            .initWithPreferences_statusBar_onComplete_(
+                self._prefs, self._status_bar, self._tour_closed)
+        )
+        self._tour_wc.show_replay()
+
+    def _tour_closed(self):
+        self._tour_wc = None
+        if self._settings_wc is not None:
+            self._settings_wc.refreshShortcuts()
+            if self._settings_wc.window().isVisible():
+                self._settings_wc.window().makeKeyAndOrderFront_(None)
+                NSApp.activateIgnoringOtherApps_(True)
+
+    @objc.python_method
+    def showSetupTab(self, tab):
+        if self._onboarding_wc is not None:
+            wizard = self._onboarding_wc
+            wizard.show()
+            if tab == "audio" and not wizard._finished:
+                wizard.showMicTest()
+            return
+        self.openSettings()
+        self._settings_wc._select_tab(tab, animate=False)
 
     def invalidateSettingsWindow(self):
         """Force settings window to be recreated (after language change)."""
@@ -839,6 +1122,15 @@ def main():
     import multiprocessing
     multiprocessing.freeze_support()
 
+    app = NSApplication.sharedApplication()
+    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+
+    if install_disk.outside_applications(install_disk.packaged_app_bundle_path()):
+        from scrivo.locales import resolve_system_locale, set_locale
+        set_locale(resolve_system_locale())
+        install_disk.offer()
+        return
+
     # Single-instance check: exit immediately if already running
     from AppKit import NSRunningApplication
     running = NSRunningApplication.runningApplicationsWithBundleIdentifier_(
@@ -849,8 +1141,18 @@ def main():
         if r.processIdentifier() != my_pid:
             sys.exit(0)
 
-    app = NSApplication.sharedApplication()
-    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    if IS_BETA and NSRunningApplication.runningApplicationsWithBundleIdentifier_(STABLE_BUNDLE_IDENTIFIER):
+        # Avoid two global hotkey taps and two dictations. Do not quit a
+        # running production app on the user's behalf.
+        from scrivo.locales import resolve_system_locale, set_locale
+        set_locale(resolve_system_locale())
+        alert = NSAlert.alloc().init()
+        alert.setMessageText_(APP_NAME)
+        alert.setInformativeText_(w("beta.already_running"))
+        app.activateIgnoringOtherApps_(True)
+        alert.runModal()
+        if NSRunningApplication.runningApplicationsWithBundleIdentifier_(STABLE_BUNDLE_IDENTIFIER):
+            return
 
     delegate = AppDelegate.alloc().init()
     app.setDelegate_(delegate)

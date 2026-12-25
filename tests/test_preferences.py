@@ -1,5 +1,7 @@
 """Tests for preferences module."""
 import unittest
+from unittest.mock import patch
+from cryptography.fernet import Fernet
 from Foundation import NSBundle, NSProcessInfo, NSUserDefaults
 
 from scrivo.preferences import APP_DEFAULTS_DOMAIN
@@ -10,9 +12,6 @@ _TEST_KEYS = [
     "recording_mode",
     "ptt_hotkey_keycode",
     "ptt_hotkey_modifiers",
-    "retract_last_dictation_enabled",
-    "retract_hotkey_keycode",
-    "retract_hotkey_modifiers",
     "mic_device",
     "model_id",
     "max_tokens",
@@ -22,7 +21,9 @@ _TEST_KEYS = [
     "start_volume",
     "stop_volume",
     "onboarding_completed",
+    "tour_version",
     "custom_words",
+    "personal_dictionary_v1",
     "auto_update_check",
     "ui_language",
     "asr_language",
@@ -113,6 +114,8 @@ def tearDownModule():
 
 class TestPreferences(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("scrivo.private_dictionary._keychain_key",
+                                return_value=Fernet.generate_key()))
         defaults = NSUserDefaults.standardUserDefaults()
         for key in _TEST_KEYS:
             defaults.removeObjectForKey_(key)
@@ -148,22 +151,6 @@ class TestPreferences(unittest.TestCase):
         from scrivo.preferences import Preferences
         prefs = Preferences()
         self.assertIsNone(prefs.mic_device)
-
-    def test_default_retract_last_dictation_enabled(self):
-        from scrivo.preferences import Preferences
-        prefs = Preferences()
-        self.assertFalse(prefs.retract_last_dictation_enabled)
-
-    def test_default_retract_hotkey(self):
-        from scrivo.preferences import Preferences
-        from Quartz import kCGEventFlagMaskAlternate, kCGEventFlagMaskShift
-
-        prefs = Preferences()
-        self.assertEqual(prefs.retract_hotkey_keycode, 0x06)
-        self.assertEqual(
-            prefs.retract_hotkey_modifiers,
-            int(kCGEventFlagMaskAlternate | kCGEventFlagMaskShift),
-        )
 
     def test_default_recording_mode_is_hold(self):
         from scrivo.preferences import Preferences
@@ -230,17 +217,6 @@ class TestPreferences(unittest.TestCase):
         prefs = Preferences()
         prefs.mic_device = "Blue Yeti"
         self.assertEqual(prefs.mic_device, "Blue Yeti")
-
-    def test_set_retract_preferences(self):
-        from scrivo.preferences import Preferences
-        prefs = Preferences()
-        prefs.retract_last_dictation_enabled = True
-        prefs.retract_hotkey_keycode = 0x06  # Z
-        prefs.retract_hotkey_modifiers = 1 << 20
-
-        self.assertTrue(prefs.retract_last_dictation_enabled)
-        self.assertEqual(prefs.retract_hotkey_keycode, 0x06)
-        self.assertEqual(prefs.retract_hotkey_modifiers, 1 << 20)
 
     def test_set_mic_device_to_none(self):
         from scrivo.preferences import Preferences
@@ -368,6 +344,8 @@ class TestPreferences(unittest.TestCase):
 
 class TestSettingsBackup(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch("scrivo.private_dictionary._keychain_key",
+                                return_value=Fernet.generate_key()))
         defaults = NSUserDefaults.standardUserDefaults()
         for key in _TEST_KEYS:
             defaults.removeObjectForKey_(key)
@@ -389,7 +367,10 @@ class TestSettingsBackup(unittest.TestCase):
         self.assertTrue(os.path.exists(path))
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(data["custom_words"], "하늘, 물리학과")
+        self.assertNotIn("하늘", json.dumps(data, ensure_ascii=False))
+        self.assertNotIn("물리학과", json.dumps(data, ensure_ascii=False))
+        self.assertTrue(data["personal_dictionary_v1"])
+        self.assertEqual(prefs.custom_words, "하늘, 물리학과")
         self.assertEqual(data["sound_start"], "Blow")
 
     def test_restore_repopulates_lost_defaults(self):

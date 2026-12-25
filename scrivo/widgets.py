@@ -356,8 +356,7 @@ class ShortcutField(NSTextField):
         if not self.isEnabled():
             return
         if self._capturing:
-            self._capturing = False
-            self._update_display()
+            self.cancelCapture()
         else:
             self.startCapture()
 
@@ -383,6 +382,13 @@ class ShortcutField(NSTextField):
         self._update_display()
         self.window().makeFirstResponder_(self)
 
+    def cancelCapture(self):
+        self._capturing = False
+        self._update_display()
+        cancel = getattr(self, "_on_cancel", None)
+        if cancel:
+            cancel()
+
     def keyDown_(self, event):
         if not self._capturing:
             # Return or Space on a focused keycap starts recording, so the
@@ -395,8 +401,7 @@ class ShortcutField(NSTextField):
         ns_flags = event.modifierFlags()
 
         if keycode == 0x35:
-            self._capturing = False
-            self._update_display()
+            self.cancelCapture()
             return
 
         cg_flags = 0
@@ -412,7 +417,7 @@ class ShortcutField(NSTextField):
         if not cg_flags:
             return
 
-        if (keycode, cg_flags) == (0x09, kCGEventFlagMaskCommand):
+        if (keycode, cg_flags) == (0x09, kCGEventFlagMaskCommand):  # paste
             self.setStringValue_(t("widgets.already_in_use"))
             return
 
@@ -450,8 +455,7 @@ class ShortcutField(NSTextField):
         # Abort an in-progress capture if focus moves away, so the field never
         # gets stuck showing the "Press shortcut..." prompt.
         if self._capturing:
-            self._capturing = False
-            self._update_display()
+            self.cancelCapture()
         return objc.super(ShortcutField, self).resignFirstResponder()
 
     def acceptsFirstResponder(self):

@@ -9,6 +9,8 @@ import AppKit
 from scrivo.caption import Caption
 from scrivo.glass import W_PT as W, H_PT as H, BLUR_PT, clear_capsule
 from scrivo.locales import t
+from scrivo.mic_probe import no_input_yet
+from scrivo.permissions import label
 from AppKit import (
     NSObject,
     NSMakeRect,
@@ -37,6 +39,7 @@ from AppKit import (
 from Quartz import (
     CALayer,
     CAShapeLayer,
+    CATransaction,
     CGPathCreateWithRoundedRect,
     CGWindowListCopyWindowInfo,
     kCGWindowListOptionOnScreenOnly,
@@ -47,11 +50,20 @@ from Quartz import (
 # Panel dimensions
 CY = H / 2  # vertical center
 CORNER_RADIUS = H / 2  # capsule
+STATUS_PAD = 18  # beside a message; the pill grows from W up to MAX_W to fit
+MAX_W = 420
 
 BAR_COUNT = 11
 BAR_WIDTH = 2.44
 BAR_SPACING = 5.25
 FRAME_RATE = 30
+
+
+def waveform_level(rms):
+    """Keep normal speech dynamics but make quiet inputs visible."""
+    if rms <= 0.0001:
+        return 0.0
+    return min(1.0, math.sqrt((rms - 0.0001) / 0.027))
 
 
 def wave_height(index, level, elapsed, reduced):
@@ -106,35 +118,46 @@ class PhysicalGlass:
         self.backdrop.setWindowServerAware_(True)
         self.backdrop.setFrame_(NSMakeRect(0, 0, width, height))
         self.backdrop.setValue_forKey_(1.0, "scale")  # sample at full resolution
-        mask = CAShapeLayer.layer()
-        mask.setPath_(CGPathCreateWithRoundedRect(((0.0, 0.0), (width, height)), radius, radius, None))
-        self.backdrop.setMask_(mask)
+        self.mask = CAShapeLayer.layer()
+        self.backdrop.setMask_(self.mask)
         self.filter = CAFilter.filterWithType_("displacementMap")
         self.filter.setValue_forKey_(0.5, "inputOffset")
         self.blur = CAFilter.filterWithType_("gaussianBlur")
         self.blur.setValue_forKey_(BLUR_PT, "inputRadius")
         self.blur.setValue_forKey_(True, "inputNormalizeEdges")
         self.tint = CALayer.layer()
-        self.tint.setFrame_(NSMakeRect(0, 0, width, height))
         self.rim = CALayer.layer()
-        self.rim.setFrame_(NSMakeRect(0, 0, width, height))
         host_layer.addSublayer_(self.backdrop)
         host_layer.addSublayer_(self.tint)
         host_layer.addSublayer_(self.rim)
-        self.apply_scale(1.0)
+        self.scale = 1.0
+        self.resize(width)
+
+    def resize(self, width):
+        self.width = width
+        frame = NSMakeRect(0, 0, width, self.height)
+        CATransaction.begin()
+        CATransaction.setDisableActions_(True)  # no stretching between sizes
+        for layer in (self.backdrop, self.tint, self.rim):
+            layer.setFrame_(frame)
+        self.mask.setPath_(CGPathCreateWithRoundedRect(
+            ((0.0, 0.0), (width, self.height)), self.radius, self.radius, None))
+        self.apply_scale(self.scale)
+        CATransaction.commit()
 
     def apply_scale(self, scale):
         """(Re)build the displacement/rim maps for a backing scale factor."""
         scale = float(scale)
-        if scale not in self._maps:
-            (disp_rgba, amount_px), tint, rim = clear_capsule(scale)
-            self._maps[scale] = (
+        key = (self.width, scale)
+        if key not in self._maps:
+            (disp_rgba, amount_px), tint, rim = clear_capsule(scale, self.width)
+            self._maps[key] = (
                 _cgimage_from_rgba(disp_rgba),
                 amount_px / scale,  # inputAmount is in layer units (points)
                 _cgimage_from_rgba(tint),
                 _cgimage_from_rgba(rim),
             )
-        disp_img, amount_pt, tint_img, rim_img = self._maps[scale]
+        disp_img, amount_pt, tint_img, rim_img = self._maps[key]
         self.filter.setValue_forKey_(disp_img, "inputMaskImage")
         self.filter.setValue_forKey_(amount_pt, "inputAmount")
         self.backdrop.setFilters_([self.blur, self.filter])
@@ -169,6 +192,8 @@ class OverlayController(NSObject):
         self._content = None
         self._glass = None
         self._native_glass = None
+        self._effect = None
+        self._width = W
         self._uses_glass = False
         self._text_color = NSColor.whiteColor()
         self._error_color = NSColor.colorWithRed_green_blue_alpha_(1.0, 0.4, 0.4, 1.0)
@@ -176,6 +201,8 @@ class OverlayController(NSObject):
         self._update_timer = None
         self._current_level = 0.0
         self._smoothed_level = 0.0
+        self.input_meter = None
+        self._input_hint = None
         self._reduced_motion = False
         self._tick_count = 0
         self._reposition_timer = None
@@ -183,6 +210,9 @@ class OverlayController(NSObject):
         self._setup_panel()
         self._sync_ink()
         self._caption = Caption(self)
+        self._suggestion = None
+        self._suggestion_timer = None
+        self.on_suggestion = None
         self.on_hold_closed = None
         self._error_timer = None
         return self
@@ -228,9 +258,10 @@ class OverlayController(NSObject):
             effect.setCornerRadius_(CORNER_RADIUS)
             effect.setContentView_(self._content)
             self._panel.contentView().addSubview_(effect)
-            self._native_glass = effect
+            self._native_glass = self._effect = effect
         else:
             effect = NSVisualEffectView.alloc().initWithFrame_(frame)
+            self._effect = effect
             effect.setMaterial_(NSVisualEffectMaterialHUDWindow)
             effect.setBlendingMode_(NSVisualEffectBlendingModeBehindWindow)
             effect.setState_(1)  # NSVisualEffectStateActive
@@ -298,6 +329,7 @@ class OverlayController(NSObject):
         self._status_label.setDrawsBackground_(False)
         self._status_label.setEditable_(False)
         self._status_label.setSelectable_(False)
+        self._status_label.setLineBreakMode_(AppKit.NSLineBreakByTruncatingTail)
         self._status_label.setHidden_(True)
         self._apply_label_shadow(self._status_label)
         self._content.addSubview_(self._status_label)
@@ -433,12 +465,31 @@ class OverlayController(NSObject):
             self._glass.apply_scale(scale)
 
     @objc.python_method
+    def _set_width(self, width):
+        if width == self._width:
+            return
+        self._width = width
+        origin = self._panel.frame().origin
+        self._panel.setFrame_display_(
+            ((origin.x + (self._panel.frame().size.width - width) / 2, origin.y), (width, H)), False)
+        frame = NSMakeRect(0, 0, width, H)
+        self._content.setFrame_(frame)
+        if self._effect is not None:
+            self._effect.setFrame_(frame)
+        if self._glass is not None:
+            self._glass.resize(width)
+
+    @objc.python_method
     def _center_status_group(self):
         """Center spinner + label as one group for the current text."""
         label = self._status_label
         spinner_w = 0 if self._spinner.isHidden() else 16 + 8
-        text_w = min(label.intrinsicContentSize().width, W - 20 - spinner_w)
-        x0 = (W - spinner_w - text_w) / 2.0
+        # Steps of 8 keep the number of cached glass maps small.
+        wanted = label.intrinsicContentSize().width + spinner_w
+        width = min(MAX_W, max(W, math.ceil((wanted + 2 * STATUS_PAD) / 8) * 8))
+        self._set_width(width)
+        text_w = min(label.intrinsicContentSize().width, width - 2 * STATUS_PAD - spinner_w)
+        x0 = (width - spinner_w - text_w) / 2.0
         if spinner_w:
             sf = self._spinner.frame()
             self._spinner.setFrameOrigin_((x0, sf.origin.y))
@@ -452,10 +503,64 @@ class OverlayController(NSObject):
 
     @objc.python_method
     def preview_needsFocus_(self, text, needs_focus):
-        if self._update_timer:
+        if self._update_timer and self._input_hint is None:
             self._caption.show(self._panel, str(text or ""), needs_focus=needs_focus)
 
+    @objc.python_method
+    def _update_input_hint(self, elapsed, now):
+        meter = self.input_meter
+        hint = None
+        if meter is not None and no_input_yet(meter, elapsed, now):
+            hint = label("no_signal")
+            if meter.last_device_name:
+                hint += " · " + meter.last_device_name
+            self._current_level = 0
+        if hint == self._input_hint:
+            return
+        self._input_hint = hint
+        if hint:
+            # Device names never become part of the transcription or clipboard.
+            self._caption.show(self._panel, "", needs_focus=True, input_hint=hint)
+        else:
+            self._caption.hide()
+
+    @objc.python_method
+    def suggest(self, pair):
+        """Offer one dictionary entry where the pill was. It stays in the menu."""
+        from scrivo.writing_labels import w
+        self.hide_suggestion()
+        self._suggestion = Caption(self, (("suggest.dismiss", "dismissSuggestion:"),
+                                          ("suggest.accept", "acceptSuggestion:")), w)
+        self._suggestion.hint.setStringValue_(w("suggest.title" if pair[0] else "suggest.word"))
+        self._position_panel()
+        self._suggestion.show(self._panel, " → ".join(filter(None, pair)), held=True)
+        self._suggestion_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            12.0, self, "hideSuggestion:", None, False)
+
+    @objc.python_method
+    def hide_suggestion(self):
+        if self._suggestion_timer is not None:
+            self._suggestion_timer.invalidate()
+            self._suggestion_timer = None
+        if self._suggestion is not None:
+            self._suggestion.hide()
+            self._suggestion = None
+
+    def hideSuggestion_(self, _timer):
+        self.hide_suggestion()
+
+    def acceptSuggestion_(self, _sender):
+        self.hide_suggestion()
+        if self.on_suggestion:
+            self.on_suggestion(True)
+
+    def dismissSuggestion_(self, _sender):
+        self.hide_suggestion()
+        if self.on_suggestion:
+            self.on_suggestion(False)
+
     def hold_(self, text):
+        self.hide_suggestion()
         self._position_panel()
         self._caption.show(self._panel, str(text), held=True)
 
@@ -471,6 +576,8 @@ class OverlayController(NSObject):
         self._caption.hide()
 
     def showRecording(self):
+        self.hide_suggestion()
+        self._input_hint = None
         self._caption.hide()
         if self._error_timer:
             self._error_timer.invalidate()
@@ -486,6 +593,7 @@ class OverlayController(NSObject):
         if self._reposition_timer:
             self._reposition_timer.invalidate()
             self._reposition_timer = None
+        self._set_width(W)
         self._show_recording_elements(True)
         self._status_label.setHidden_(True)
         self._spinner.setHidden_(True)
@@ -517,6 +625,7 @@ class OverlayController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def showError_(self, message):
+        self.hide_suggestion()
         self._caption.hide()
         if self._error_timer:
             self._error_timer.invalidate()
@@ -551,7 +660,7 @@ class OverlayController(NSObject):
             self._timer_label.setStringValue_(timestamp)
 
         # Short attack, longer decay so pauses between syllables stay fluid.
-        level = min(max(0, self._current_level - 0.002) * 40.0, 1.0)
+        level = waveform_level(self._current_level)
         response = 0.45 if level > self._smoothed_level else 0.18
         self._smoothed_level += response * (level - self._smoothed_level)
 
@@ -568,6 +677,7 @@ class OverlayController(NSObject):
         # Reposition every ~0.5s.
         self._tick_count += 1
         if self._tick_count % (FRAME_RATE // 2) == 0:
+            self._update_input_hint(elapsed, time.monotonic())
             self._position_panel()
 
     @objc.typedSelector(b"v@:@")

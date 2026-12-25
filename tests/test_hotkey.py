@@ -32,9 +32,6 @@ class _FakePrefs:
         self.hotkey_modifiers = int(kCGEventFlagMaskAlternate)
         self.ptt_hotkey_keycode = 0x36  # Right Command
         self.ptt_hotkey_modifiers = 0
-        self.retract_last_dictation_enabled = False
-        self.retract_hotkey_keycode = 0x06
-        self.retract_hotkey_modifiers = 0
         self.__dict__.update(kw)
 
 
@@ -57,9 +54,6 @@ class _FakeDelegate:
 
     def toggleRecording(self):
         self.calls.append("toggle")
-
-    def retractLastDictation(self):
-        self.calls.append("retract")
 
     def retryFromTap(self):
         self._recording = False

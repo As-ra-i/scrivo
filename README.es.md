@@ -37,15 +37,17 @@ Pulsa la tecla dos veces rápidamente para seguir grabando con las manos libres,
 
 <table>
 <tr><td width="50%" valign="top"><b>Privado por diseño</b><br>El reconocimiento de voz se ejecuta en tu Mac con MLX. El audio y el texto nunca salen de él.</td><td width="50%" valign="top"><b>Habla tu idioma</b><br>Qwen3-ASR reconoce 30 idiomas y 22 dialectos del chino, y los detecta automáticamente. La app está traducida a 14 idiomas.</td></tr>
-<tr><td width="50%" valign="top"><b>Nunca pega en el lugar equivocado</b><br>Si el campo cambió mientras hablabas, Scrivo retiene el texto hasta que hagas clic donde corresponde.</td><td width="50%" valign="top"><b>Un deshacer seguro</b><br>Borra el último dictado solo mientras siga justo antes del cursor. De lo contrario, no toca nada.</td></tr>
+<tr><td width="50%" valign="top"><b>Nunca pega en el lugar equivocado</b><br>Si el campo cambió mientras hablabas, Scrivo retiene el texto hasta que hagas clic donde corresponde.</td><td width="50%" valign="top"><b>Aprende tus palabras</b><br>Si corriges la misma palabra dos veces, Scrivo propone añadirla a tus palabras frecuentes. Nada cambia sin tu permiso.</td></tr>
 <tr><td width="50%" valign="top"><b>Respeta tu portapapeles</b><br>Tu portapapeles se restaura después de pegar, salvo que hayas copiado algo nuevo mientras tanto.</td><td width="50%" valign="top"><b>Ligero en reposo</b><br>El modelo (unos 2,5 GB de memoria) puede descargarse tras unos minutos de inactividad y se vuelve a cargar cuando hablas.</td></tr>
 </table>
 
 ## Instalación
 
-1. Descarga `Scrivo.dmg` desde [Releases](https://github.com/As-ra-i/scrivo/releases/latest) y arrastra Scrivo a Aplicaciones.
-2. Ábrelo. Una breve configuración pide permiso de micrófono y de Accesibilidad y descarga el modelo de voz (unos 2,3 GB, una sola vez).
-3. Mantén ⌥ derecha y habla.
+1. Descarga `Scrivo.dmg` desde [Releases](https://github.com/As-ra-i/scrivo/releases/latest), ábrelo, haz doble clic en **Scrivo** y pulsa **Instalar y abrir**.
+2. Permite el micrófono, prueba el nivel de entrada y descarga el modelo una vez (unos 2,3 GB).
+3. Para activar el atajo y el pegado automático, sigue estos pasos. En macOS 26, activa Scrivo en **Accesibilidad**; en macOS 27.0 a 27.2, en **Control de dispositivos y acceso a datos**. Ahí no hace falta nada más. A partir de macOS 27.3, abre **Anulación de las protecciones del sistema y las apps → + → Solicitudes recientes → Scrivo**. Si no aparece, pulsa **Seleccionar app…**. Añade `Scrivo.app` en el selector. Después haz clic en **Anular protecciones del sistema**, no en **Seleccionar apps**, porque con esa opción el atajo no funciona. Pulsa **Aceptar** en los cinco puntos, haz clic abajo en **Permitir anular las protecciones del sistema y las apps** e introduce la contraseña del Mac. El enlace al Finder en Scrivo muestra la app en uso. Mantén ⌥ derecha y habla.
+
+Si ya elegiste **Seleccionar apps**, quita Scrivo de la lista con **−** y vuelve a añadirlo. El acceso es amplio. Sin él no se puede dictar. Si no hay sonido, usa **Probar micro** y revisa **Ajustes del Sistema → Sonido → Entrada**.
 
 **Requisitos:** un Mac con Apple Silicon (M1 o posterior) y macOS 26 o posterior, con 8 GB de memoria unificada o más. Scrivo usa unos 4 GB mientras transcribe y unos 2,3 GB de disco para el modelo de voz.
 
@@ -59,9 +61,8 @@ Scrivo solo se conecta a internet para descargar ese modelo (Hugging Face) y par
 | Grabación con las manos libres | pulsa dos veces `⌥ derecha`, pulsa de nuevo para terminar |
 | Volver a pegar el último dictado | pulsa una vez `⌥ derecha` |
 | Cancelar la grabación | `Esc` |
-| Borrar el último dictado (desactivado por defecto) | `⌥ ⇧ Z` |
 
-Todos los atajos se pueden cambiar en Ajustes → General.
+Los atajos de grabación y borrado se cambian en Ajustes → General.
 
 <details>
 <summary><b>En qué se diferencia de vvrite</b></summary>
@@ -69,7 +70,7 @@ Todos los atajos se pueden cambiar en Ajustes → General.
 Scrivo es un fork de [vvrite](https://github.com/shaircast/vvrite), de shpark (MIT). Además:
 
 - Corrige la transcripción en los Mac con M5 (la versión de vvrite incluía un `mlx.metallib` sin los kernels del M5 y fallaba con `Unable to load kernel`).
-- Clic para pegar el texto retenido, deshacer más seguro, protección del portapapeles y descarga del modelo en reposo.
+- Clic para pegar el texto retenido, protección del portapapeles y descarga del modelo en reposo.
 - Ajustes rediseñados con una comprobación de versión en Acerca de, y copia de seguridad de los ajustes en `~/Library/Application Support/Scrivo/settings-backup.json`.
 - **Mantener** en ⌥ derecha por defecto.
 

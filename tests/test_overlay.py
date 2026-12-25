@@ -7,6 +7,9 @@ from AppKit import NSApplication
 
 from scrivo import overlay
 from scrivo.overlay import OverlayController
+from scrivo.permissions import label as overlay_label
+
+ISSUES = ("mic_off", "mic_busy", "no_signal", "no_sound", "quiet", "no_speech", "start_error")
 
 
 def glass_layer_contents(layer):
@@ -43,6 +46,30 @@ class TestOverlayBackground(unittest.TestCase):
             self.assertGreater(max(speech), 17)
             self.assertLess(max(speech), 24)
             self.assertEqual(max(idle) == min(idle), reduced)
+
+    def test_messages_fit_and_recording_returns_to_size(self):
+        from scrivo.locales import SUPPORTED_LANGUAGES, get_locale, set_locale, t
+        oc = OverlayController.alloc().init()
+        self.addCleanup(set_locale, get_locale())
+        messages = []
+        for code, _name in SUPPORTED_LANGUAGES:
+            set_locale(code)
+            messages += [t("overlay.transcribing"), *map(overlay_label, ISSUES)]
+        for message in messages:
+            oc._status_label.setStringValue_(message)
+            oc._spinner.setHidden_(True)
+            oc._center_status_group()
+            pill, text = oc._panel.frame().size.width, oc._status_label.frame()
+            self.assertGreaterEqual(text.size.width, oc._status_label.intrinsicContentSize().width, message)
+            self.assertGreaterEqual(text.origin.x, 17, message)
+            self.assertLessEqual(text.origin.x + text.size.width, pill - 13, message)
+            if oc._glass is not None:
+                self.assertEqual(oc._glass.width, pill)
+        oc._status_label.setStringValue_("x" * 400)
+        oc._center_status_group()
+        self.assertEqual(oc._panel.frame().size.width, overlay.MAX_W)
+        oc._set_width(overlay.W)
+        self.assertEqual(oc._panel.frame().size, (132, 40))
 
     def test_caption_expands_up_without_moving_pill(self):
         oc = OverlayController.alloc().init()

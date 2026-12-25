@@ -2,6 +2,7 @@
 
 import json
 import os
+from threading import RLock
 
 from Foundation import NSBundle, NSProcessInfo, NSUserDefaults
 from Quartz import (
@@ -9,13 +10,16 @@ from Quartz import (
     kCGEventFlagMaskShift,
 )
 
-from scrivo import APP_BUNDLE_IDENTIFIER
+from scrivo import APP_BUNDLE_IDENTIFIER, APP_NAME, IS_BETA, STABLE_BUNDLE_IDENTIFIER
+from scrivo.writing_preferences import WRITING_DEFAULTS, WritingPreferences
 
 APP_DEFAULTS_DOMAIN = APP_BUNDLE_IDENTIFIER
+_BACKUP_LOCK = RLock()
 # Earlier bundle ids first: the app was called vvrite before it became Scrivo.
 _LEGACY_DEFAULTS_DOMAINS = ("com.saturnstudio.vvrite", "com.vvrite.app", "python3", "python")
 
 _DEFAULTS = {
+    **WRITING_DEFAULTS,
     "hotkey_keycode": 0x31,  # Space
     "hotkey_modifiers": int(kCGEventFlagMaskAlternate),
     # Recording mode: "toggle" (press to start / press to stop, the default)
@@ -25,9 +29,6 @@ _DEFAULTS = {
     # Right Option (a modifier-only shortcut: keycode 0x3D, no extra modifiers).
     "ptt_hotkey_keycode": 0x3D,  # Right Option (kVK_RightOption)
     "ptt_hotkey_modifiers": 0,
-    "retract_last_dictation_enabled": False,
-    "retract_hotkey_keycode": 0x06,  # Z
-    "retract_hotkey_modifiers": int(kCGEventFlagMaskAlternate | kCGEventFlagMaskShift),
     "click_paste_seconds": 30,
     # mic_device intentionally omitted — None/absent means system default
     "model_id": "mlx-community/Qwen3-ASR-1.7B-8bit",
@@ -37,9 +38,13 @@ _DEFAULTS = {
     "sound_stop": "Scrivo Fall",
     "start_volume": 1.0,
     "stop_volume": 1.0,
+    # Lower music and videos while dictating. See ducking.py.
+    "duck_enabled": True,
     "onboarding_completed": False,
+    # Which first-run tour this app has shown (onboarding.TOUR_VERSION).
+    "tour_version": 0,
     "custom_words": "",
-    "auto_update_check": True,
+    "auto_update_check": not IS_BETA,
     "asr_language": "auto",
     # Minutes of inactivity after which the ASR model is released from memory
     # (0 = keep it loaded forever). It is reloaded in the background as soon as
@@ -51,12 +56,23 @@ _DEFAULTS = {
 }
 
 _PREFERENCE_KEYS = tuple(_DEFAULTS.keys()) + ("mic_device", "ui_language")
+_BETA_IMPORTED = "beta_imported_v1"
+_BETA_EXCLUDE = frozenset((
+    "launch_at_login", "keep_last_recording", "auto_update_check",
+    "tour_version",  # a new app on this Mac introduces itself once
+    "samples_enabled", "samples_paused", "auto_learn_enabled", "personal_dictionary_v1", "learning_v1",
+    "custom_words", _BETA_IMPORTED,
+))
+if IS_BETA:
+    _PREFERENCE_KEYS += (_BETA_IMPORTED,)
 
 # Hard-coded constants (not user-configurable)
 SAMPLE_RATE = 16000
 CLICK_PASTE_OPTIONS = (0, 5, 10, 15, 30)
 CHANNELS = 1
-CLIPBOARD_RESTORE_DELAY = 0.2
+# A busy web app can take a few hundred ms to read the clipboard after Cmd-V.
+# Restoring sooner would paste what was there before the dictation.
+CLIPBOARD_RESTORE_DELAY = 0.5
 
 
 def _renamed_cue(name: str) -> str:
@@ -66,20 +82,90 @@ def _renamed_cue(name: str) -> str:
     return name
 
 
-class Preferences:
+class Preferences(WritingPreferences):
     """Read/write app preferences via NSUserDefaults."""
 
     def __init__(self):
+        self._init_writing()
         self._defaults = NSUserDefaults.standardUserDefaults()
         self._defaults.registerDefaults_(_DEFAULTS)
-        self._migrate_legacy_defaults_if_needed()
+        if not IS_BETA:
+            self._migrate_legacy_defaults_if_needed()
         # A hard power-off can lose cfprefsd's buffered plist; a rebuild never
         # should (same bundle id) but this makes both safe. Restore any key that
         # the defaults domain has lost from the JSON backup written on each save.
         self._restore_from_backup_if_needed()
+        if IS_BETA and not self._get(_BETA_IMPORTED):
+            self._import_stable_once()
         # Snapshot the current (good) config on every launch, so the backup
         # exists even if the user never opens Settings. Cheap; best effort.
         self._write_backup()
+
+    def _import_stable_once(self):
+        """Take a one-time copy on this Mac. Never write to the stable domain.
+
+        Do not copy login registration, diagnostics or update preferences.
+        Learning from corrections stays off for someone who turned it off.
+        The model stays in its cache.
+        """
+        values = {}
+        if not os.environ.get("SCRIVO_SETTINGS_BACKUP"):
+            path = os.path.expanduser("~/Library/Application Support/Scrivo/settings-backup.json")
+            try:
+                with open(path, encoding="utf-8") as f:
+                    backup = json.load(f)
+                if isinstance(backup, dict):
+                    values.update(backup)
+            except (ValueError, OSError):
+                pass
+        # The live defaults domain takes priority over the backup.
+        domain = self._defaults.persistentDomainForName_(STABLE_BUNDLE_IDENTIFIER)
+        if domain is not None:
+            values.update(dict(domain))
+        for key in _PREFERENCE_KEYS:
+            if key in _BETA_EXCLUDE or self._has_persisted_value(key):
+                continue
+            value = values.get(key)
+            if not isinstance(value, (bool, str, int, float)):
+                continue
+            template = _DEFAULTS.get(key)
+            if (isinstance(template, str) or template is None) != isinstance(value, str):
+                continue
+            self._defaults.setObject_forKey_(value, key)
+        learn = values.get("auto_learn_enabled")
+        if learn is not None and not learn and not self._has_persisted_value("auto_learn_enabled"):
+            self._defaults.setObject_forKey_(False, "auto_learn_enabled")
+
+        # Re-encrypt with an independent key. Never copy ciphertext across
+        # keychain accounts, or write the stable spelling list out in plaintext.
+        if not self._get("personal_dictionary_v1") and not self._get("custom_words"):
+            try:
+                self._copy_stable_words(values)
+            except (ValueError, OSError):
+                # A locked Keychain can be retried without overwriting later
+                # edits. The original library and its backup remain intact.
+                self._defaults.synchronize()
+                return
+        self._defaults.setObject_forKey_(True, _BETA_IMPORTED)
+        self._defaults.synchronize()
+
+    def _copy_stable_words(self, values):
+        from scrivo.private_dictionary import PrivateDictionary, _keychain_key
+        from scrivo.writing_preferences import _words
+
+        token = values.get("personal_dictionary_v1")
+        words = values.get("custom_words")
+        if isinstance(token, str) and token:
+            old = PrivateDictionary(
+                lambda _: _keychain_key(False, domain=STABLE_BUNDLE_IDENTIFIER))
+            records = old.read(token)
+        elif isinstance(words, str) and words.strip():
+            records = _words(words, legacy=True)
+        else:
+            return
+        if records:
+            encrypted = self._private.encode(records, "")
+            self._defaults.setObject_forKey_(encrypted, "personal_dictionary_v1")
 
     def _migrate_legacy_defaults_if_needed(self):
         """Move values saved by older source runs into the current defaults domain."""
@@ -152,14 +238,20 @@ class Preferences:
         if override:
             return override
         return os.path.expanduser(
-            "~/Library/Application Support/Scrivo/settings-backup.json"
+            f"~/Library/Application Support/{APP_NAME}/settings-backup.json"
         )
 
     def _write_backup(self):
         """Mirror every persisted preference to a JSON file. Best effort."""
+        with _BACKUP_LOCK:
+            self._write_backup_locked()
+
+    def _write_backup_locked(self):
         try:
             data = {}
             for key in _PREFERENCE_KEYS:
+                if key == "custom_words" and self._get("personal_dictionary_v1"):
+                    continue
                 if not self._has_persisted_value(key):
                     continue
                 value = self._defaults.objectForKey_(key)
@@ -187,6 +279,8 @@ class Preferences:
         try:
             path = self._backup_path()
             if not os.path.exists(path):
+                if IS_BETA:
+                    return
                 # Before the rename the backup lived under the old app name.
                 path = os.path.expanduser(
                     "~/Library/Application Support/vvrite/settings-backup.json"
@@ -198,6 +292,8 @@ class Preferences:
         except Exception:
             return
 
+        if not isinstance(data, dict):
+            return
         restored = False
         for key, value in data.items():
             if key not in _PREFERENCE_KEYS or value is None:
@@ -248,31 +344,6 @@ class Preferences:
     @ptt_hotkey_modifiers.setter
     def ptt_hotkey_modifiers(self, value: int):
         self._set("ptt_hotkey_modifiers", value)
-
-    @property
-    def retract_last_dictation_enabled(self) -> bool:
-        return bool(self._get("retract_last_dictation_enabled"))
-
-    @retract_last_dictation_enabled.setter
-    def retract_last_dictation_enabled(self, value: bool):
-        self._set("retract_last_dictation_enabled", value)
-
-    @property
-    def retract_hotkey_keycode(self) -> int:
-        return int(self._get("retract_hotkey_keycode"))
-
-    @retract_hotkey_keycode.setter
-    def retract_hotkey_keycode(self, value: int):
-        self._set("retract_hotkey_keycode", value)
-
-    @property
-    def retract_hotkey_modifiers(self) -> int:
-        return int(self._get("retract_hotkey_modifiers"))
-
-    @retract_hotkey_modifiers.setter
-    def retract_hotkey_modifiers(self, value: int):
-        self._set("retract_hotkey_modifiers", value)
-
 
     @property
     def click_paste_seconds(self) -> int:
@@ -352,12 +423,22 @@ class Preferences:
         self._set("stop_volume", value)
 
     @property
+    def duck_enabled(self) -> bool:
+        return bool(self._get("duck_enabled"))
+
+    @duck_enabled.setter
+    def duck_enabled(self, value: bool):
+        self._set("duck_enabled", bool(value))
+
+    @property
     def custom_words(self) -> str:
+        if self._get("personal_dictionary_v1"):
+            return ", ".join(e["source"] for e in self.dictionary_entries if e["kind"] == "word")
         return str(self._get("custom_words"))
 
     @custom_words.setter
     def custom_words(self, value: str):
-        self._set("custom_words", value)
+        self.save_spelling_words(value)
 
     @property
     def onboarding_completed(self) -> bool:
@@ -366,6 +447,14 @@ class Preferences:
     @onboarding_completed.setter
     def onboarding_completed(self, value: bool):
         self._set("onboarding_completed", value)
+
+    @property
+    def tour_version(self) -> int:
+        return int(self._get("tour_version") or 0)
+
+    @tour_version.setter
+    def tour_version(self, value: int):
+        self._set("tour_version", int(value))
 
     @property
     def auto_update_check(self) -> bool:

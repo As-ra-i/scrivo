@@ -39,6 +39,27 @@ class TestConverts(unittest.TestCase):
         self.check("백 명이 왔고 삼천 개를 팔았어", "100명이 왔고 3,000개를 팔았어")
         self.check("일 년 전에", "1년 전에")
 
+    def test_amounts_sums_and_numbers_from_real_dictation(self):
+        for spoken, written in [
+            ("이십억 원을 송금해줬어.", "20억 원을 송금해줬어."),
+            ("남은 건 십오억밖에 없었지.", "남은 건 15억밖에 없었지."),
+            ("삼억 오천만 정도야", "3억 5천만 정도야"),
+            ("삼천만 있으면 돼", "3천만 있으면 돼"),
+            ("삼만 원 보내줘.", "3만 원 보내줘."),
+            ("이천칠백삼십칠번 타면 되겠다.", "2737번 타면 되겠다."),
+            ("사십일 더하기 십육은 육십일 맞나?", "41 더하기 16은 61 맞나?"),
+            ("사십 일 더 하기 십육은 육십 일 맞나?", "41 더 하기 16은 61 맞나?"),
+            ("삼 곱하기 사는 십이야", "3 곱하기 4는 12야"),
+        ]:
+            with self.subTest(spoken=spoken):
+                self.check(spoken, written)
+
+    def test_words_that_look_like_big_numbers(self):
+        for text in ("천만에요", "천만다행이야", "백만장자", "이만 갈게", "오만한 태도", "일조했어",
+                     "좋은 추억이야", "기억 안 나", "억울해", "빵을 더하기로 했어", "이 더하기는 뭐야"):
+            with self.subTest(text=text):
+                self.check(text, text)
+
     def test_decimals(self):
         self.check("삼 점 일사", "3.14")
         self.check("삼 점 일사일오구이고 끝", "3.14159이고 끝")

@@ -4,14 +4,65 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from threading import RLock
+from threading import Lock, RLock
 
+import CoreAudio as ca
 import sounddevice as sd
 
 from scrivo.preferences import CHANNELS
 
 # A settings scan must not query PortAudio while recorder recovery reinitializes it.
 _device_lock = RLock()
+# A device refresh terminates PortAudio, closing *every* open stream. The
+# app's recorder, test and refresh requests share this lease through close().
+input_lease = Lock()
+
+
+def _route_signature():
+    """Observe live Core Audio routes without opening a microphone.
+
+    PortAudio caches both the devices and their default when initialized.
+    Device IDs stay in memory and are never logged or used as preferences.
+    """
+    signature = []
+    try:
+        for selector in (ca.kAudioHardwarePropertyDefaultInputDevice,
+                         ca.kAudioHardwarePropertyDevices):
+            address = ca.AudioObjectPropertyAddress(
+                selector, ca.kAudioObjectPropertyScopeGlobal, ca.kAudioObjectPropertyElementMain)
+            args = (ca.kAudioObjectSystemObject, address, 0, b"")
+            status, size = ca.AudioObjectGetPropertyDataSize(*args, None)
+            if status or not 0 < size <= 65536:
+                return None
+            status, length, data = ca.AudioObjectGetPropertyData(*args, size, None)
+            if status or length != size:
+                return None
+            signature.append(bytes(data))
+    except (AttributeError, TypeError, ValueError, OSError):
+        return None
+    return tuple(signature)
+
+
+_route = _route_signature()
+
+
+def refresh_changed_route():
+    """Called under the input lease immediately before starting a take."""
+    with _device_lock:
+        current = _route_signature()
+        if current is not None and current != _route:
+            refresh_portaudio_device_list()
+
+
+def scan_inputs():
+    """Refresh on user interaction only. Never reset an active stream."""
+    if not input_lease.acquire(blocking=False):
+        return None
+    try:
+        devices = list_input_devices(refresh=True)
+        return devices, get_default_input_device(devices)
+    finally:
+        input_lease.release()
 
 
 @dataclass(frozen=True)
@@ -30,6 +81,11 @@ def make_device_id(name: str, hostapi_name: str) -> str:
     return f"{hostapi_name}::{name}"
 
 
+def selected_name(selection):
+    """Saved names are for local presentation only, never logs."""
+    return str(selection).split("::", 1)[-1] if selection else None
+
+
 def _query_devices():
     return list(sd.query_devices())
 
@@ -40,8 +96,11 @@ def _query_hostapis():
 
 def refresh_portaudio_device_list():
     """Force PortAudio to rebuild its device list after hot-plug changes."""
+    global _route
     with _device_lock:
+        before = _route_signature()
         _refresh_portaudio()
+        _route = before
 
 
 def _refresh_portaudio():
@@ -61,16 +120,15 @@ def _refresh_portaudio():
 
 def _get_default_input_index() -> int | None:
     default_device = getattr(sd.default, "device", None)
-    if isinstance(default_device, (list, tuple)) and default_device:
-        try:
-            index = int(default_device[0])
-        except (TypeError, ValueError):
-            index = -1
-        if index >= 0:
-            return index
-
     if isinstance(default_device, int) and default_device >= 0:
         return int(default_device)
+    # sounddevice returns an _InputOutputPair, not a list or a tuple.
+    try:
+        index = int(default_device[0])
+        if index >= 0:
+            return index
+    except (TypeError, ValueError, IndexError, KeyError):
+        pass
 
     for hostapi in _query_hostapis():
         index = int(hostapi.get("default_input_device", -1))

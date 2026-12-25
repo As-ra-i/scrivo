@@ -1,5 +1,6 @@
 """PyInstaller spec for Scrivo macOS app."""
 import os
+import plistlib
 import sys
 from pathlib import Path
 
@@ -10,7 +11,12 @@ if ROOT_DIR not in sys.path:
 from PyInstaller.utils.hooks import collect_submodules
 import mlx
 import soundfile
-from scrivo import APP_BUNDLE_IDENTIFIER, __version__
+from scrivo import BETA_BUILD, BETA_BUNDLE_IDENTIFIER, BETA_NAME, STABLE_BUNDLE_IDENTIFIER, __version__
+from scrivo.locales import SUPPORTED_LANGUAGES, set_locale, t
+
+beta = os.environ.get("SCRIVO_BETA", "0") == "1"
+app_name = BETA_NAME if beta else "Scrivo"
+app_identifier = BETA_BUNDLE_IDENTIFIER if beta else STABLE_BUNDLE_IDENTIFIER
 
 block_cipher = None
 
@@ -21,14 +27,15 @@ SPARKLE_APPCAST_URL = os.environ.get(
 SPARKLE_PUBLIC_ED_KEY = os.environ.get("SPARKLE_PUBLIC_ED_KEY", "").strip()
 
 info_plist = {
-    "CFBundleName": "Scrivo",
+    "CFBundleName": app_name,
+    "CFBundleDisplayName": app_name,
     "CFBundleShortVersionString": __version__,  # sourced from scrivo/__init__.__version__
-    "CFBundleVersion": "12",  # monotonic build number; bump each release
+    "CFBundleVersion": BETA_BUILD if beta else "13",
     "LSUIElement": True,
     # The bundled MLX libraries are built for macOS 26 (minos 26.0).
     "LSMinimumSystemVersion": "26.0",
     "NSMicrophoneUsageDescription": (
-        "Scrivo needs microphone access to record and transcribe your speech."
+        f"{app_name} transcribes your voice on this Mac. The microphone test only checks the sound level."
     ),
     "NSHighResolutionCapable": True,
     "NSSupportsAutomaticTermination": False,
@@ -37,7 +44,7 @@ info_plist = {
 
 # Sparkle keys only make sense when the framework is embedded (scripts/build.sh).
 # Local builds (scripts/build_local.sh) set SPARKLE_ENABLED=0 and get no updater.
-if os.environ.get("SPARKLE_ENABLED", "1") != "0":
+if not beta and os.environ.get("SPARKLE_ENABLED", "1") != "0":
     info_plist.update({
         "SUFeedURL": SPARKLE_APPCAST_URL,
         "SUEnableAutomaticChecks": True,
@@ -45,6 +52,20 @@ if os.environ.get("SPARKLE_ENABLED", "1") != "0":
     })
     if SPARKLE_PUBLIC_ED_KEY:
         info_plist["SUPublicEDKey"] = SPARKLE_PUBLIC_ED_KEY
+
+# macOS reads its microphone prompt from the localized bundle, independently
+# of the app's own language picker. Generate both channels from the same text.
+privacy_strings = []
+for code, _ in SUPPORTED_LANGUAGES:
+    set_locale(code)
+    translation = t("onboarding.permissions.mic_usage").replace("Scrivo", app_name)
+    folder = Path(workpath, "privacy", code + ".lproj")
+    folder.mkdir(parents=True, exist_ok=True)
+    resource = folder / "InfoPlist.strings"
+    resource.write_bytes(plistlib.dumps(
+        {"NSMicrophoneUsageDescription": translation}, fmt=plistlib.FMT_BINARY))
+    privacy_strings.append((str(resource), folder.name))
+set_locale("en")
 
 soundfile_data_dir = Path(soundfile.__file__).resolve().parent / "_soundfile_data"
 mlx_package_dir = Path(next(iter(mlx.__path__))).resolve()
@@ -58,7 +79,9 @@ pyobjc_hiddenimports = (
     + collect_submodules("Quartz")
     + collect_submodules("ApplicationServices")
     + collect_submodules("AVFoundation")
+    + collect_submodules("CoreAudio")
     + collect_submodules("ServiceManagement")
+    + collect_submodules("Security")
 )
 
 a = Analysis(
@@ -66,6 +89,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
+        *privacy_strings,
         # soundfile needs libsndfile
         (str(soundfile_data_dir), "_soundfile_data"),
         # MLX Metal shaders and native libs
@@ -162,7 +186,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Scrivo",
+    name=app_name,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -177,13 +201,13 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,
-    name="Scrivo",
+    name=app_name,
 )
 
 app = BUNDLE(
     coll,
-    name="Scrivo.app",
+    name=app_name + ".app",
     icon="assets/scrivo.icns",
-    bundle_identifier=APP_BUNDLE_IDENTIFIER,
+    bundle_identifier=app_identifier,
     info_plist=info_plist,
 )

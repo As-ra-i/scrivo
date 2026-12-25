@@ -34,9 +34,9 @@ CORNER_PT = H_PT / 2  # capsule
 BLUR_PT = 1.2
 
 
-def clear_capsule(scale):
+def clear_capsule(scale, width=W_PT):
     """Clear preset A. Bend only the outer 11 points, leaving the centre readable."""
-    w, h = round(W_PT * scale), round(H_PT * scale)
+    w, h = round(width * scale), round(H_PT * scale)
     y, x = np.mgrid[:h, :w] + 0.5
     depth, ux, uy = capsule_inward_distance(x, y, w, h)
     inside = depth >= 0

@@ -37,15 +37,17 @@ Mac 菜单栏上的本地听写工具。你说的内容不会离开你的 Mac。
 
 <table>
 <tr><td width="50%" valign="top"><b>天生注重隐私</b><br>语音识别通过 MLX 在你的 Mac 上运行。音频和文字都不会离开它。</td><td width="50%" valign="top"><b>说你的语言</b><br>Qwen3-ASR 可自动检测并识别 30 种语言和 22 种中文方言。应用已翻译为 14 种语言。</td></tr>
-<tr><td width="50%" valign="top"><b>绝不粘贴到错误的位置</b><br>如果你说话期间输入框发生了变化，Scrivo 会先保留文字，等你点击目标位置后再插入。</td><td width="50%" valign="top"><b>安全的撤销</b><br>只有上一次听写仍紧挨在光标之前时才会删除它，否则不会触碰任何内容。</td></tr>
+<tr><td width="50%" valign="top"><b>绝不粘贴到错误的位置</b><br>如果你说话期间输入框发生了变化，Scrivo 会先保留文字，等你点击目标位置后再插入。</td><td width="50%" valign="top"><b>记住你的用词</b><br>同一个词改过两次后，Scrivo 会询问是否加入常用词。未经同意不会做任何改动。</td></tr>
 <tr><td width="50%" valign="top"><b>尊重你的剪贴板</b><br>粘贴后会恢复你的剪贴板，除非你在此期间复制了新的内容。</td><td width="50%" valign="top"><b>空闲时很轻量</b><br>模型(约占 2.5 GB 内存)可在空闲几分钟后卸载，并在你说话时重新加载。</td></tr>
 </table>
 
 ## 安装
 
-1. 从 [Releases](https://github.com/As-ra-i/scrivo/releases/latest) 下载 `Scrivo.dmg`ï¼将 Scrivo 拖到“应用程序”中。
-2. 打开它。简短的设置向导会请求麦克风和辅助功能权限，并下载语音模型(约 2.3 GBï¼仅一次)。
-3. 按住 右 ⌥ 并说话。
+1. 从 [Releases](https://github.com/As-ra-i/scrivo/releases/latest) 下载并打开 `Scrivo.dmg`，双击 **Scrivo**，然后点按 **安装并打开**。
+2. 允许使用麦克风，测试输入电平，首次下载语音模型（约 2.3 GB）。
+3. 允许使用快捷键和自动输入。在 macOS 26 中，只需在「辅助功能」中打开 Scrivo；在 macOS 27.0 至 27.2 中，只需在「设备控制与数据访问」中打开。macOS 27.3 或更高版本中，选择「系统与App保护覆盖 → + → 最近请求 → Scrivo」。若找不到，请点按「选取App…」。在文件窗口中添加 `Scrivo.app`。然后点按「覆盖系统保护」，不要点按「选取App」，否则快捷键无法使用。逐一点按五个项目的「好」，再点按底部的「允许系统与App保护覆盖」并输入 Mac 密码。可以通过 Scrivo 中的访达链接找到正在运行的 App。 按住 右 ⌥ 并说话。
+
+如果已经点按「选取App」，请用「−」将 Scrivo 从列表中移除，再重新添加。此权限范围很广。不允许则无法听写。没有声音时请用“测试麦克风”，并检查“系统设置 → 声音 → 输入”。
 
 **系统要求：** 搭载 Apple 芯片 (M1 或更新)、运行 macOS 26 或更高版本的 Macï¼以及 8 GB 或以上统一内存。转写时 Scrivo 约占用 4 GB 内存，语音模型约占用 2.3 GB 磁盘空间。
 
@@ -59,9 +61,8 @@ Scrivo 只会在下载该模型 (Hugging Face) 和每天一次向 GitHub 检查�
 | 免提录音 | 双击 `右 ⌥`ï¼再按一次结束 |
 | 再次粘贴上一次听写 | 轻点 `右 ⌥` |
 | 取消录音 | `Esc` |
-| 删除上一次听写(默认关闭) | `⌥ ⇧ Z` |
 
-所有快捷键都可在 设置 → 通用 中更改。
+在“设置 → 通用”中可更改录音和删除快捷键。
 
 <details>
 <summary><b>与 vvrite 的不同之处</b></summary>
@@ -69,7 +70,7 @@ Scrivo 只会在下载该模型 (Hugging Face) 和每天一次向 GitHub 检查�
 Scrivo 是 shpark 的 [vvrite](https://github.com/shaircast/vvrite) (MIT) 的分支。在此基础上：
 
 - 修复了 M5 Mac 上的转写(vvrite 的发布版本附带的 `mlx.metallib` 缺少 M5 内核，导致 `Unable to load kernel` 错误)。
-- 点击粘贴被保留的文字、更安全的撤销、剪贴板保护、空闲时卸载模型。
+- 点击粘贴被保留的文字、剪贴板保护、空闲时卸载模型。
 - 重新设计的设置界面，在“关于”中加入版本检查，并把设置备份到 `~/Library/Application Support/Scrivo/settings-backup.json`。
 - 默认使用 右 ⌥ 的 **按住说话**。
 

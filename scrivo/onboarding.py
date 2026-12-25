@@ -1,4 +1,8 @@
-"""First-run onboarding wizard.
+"""First-run tour and setup.
+
+Introduces the app, shows how dictation works, then walks through access and
+the model download. TOUR_VERSION tells a beta, which imports
+stable settings, whether it has introduced itself; stable updates never replay it.
 
 Each step is a centered header (icon, title, one-line subtitle) above the same
 grouped cards the Settings window uses, with Back and a single primary button
@@ -9,8 +13,6 @@ downloading the model on the last step.
 import threading
 
 import objc
-import ApplicationServices
-import AVFoundation
 from AppKit import (
     NSObject,
     NSMakeRect,
@@ -32,6 +34,7 @@ from AppKit import (
     NSImageScaleProportionallyUpOrDown,
     NSImageSymbolConfiguration,
     NSLayoutAttributeCenterX,
+    NSLayoutAttributeTop,
     NSLayoutConstraint,
     NSPopUpButton,
     NSProgressIndicator,
@@ -41,13 +44,19 @@ from AppKit import (
     NSUserInterfaceLayoutOrientationVertical,
     NSWorkspace,
 )
-from Foundation import NSURL, NSTimer
+from Foundation import NSTimer
 
-from scrivo import form
+from scrivo import APP_NAME, form
+from scrivo.permissions import Control, Mic, label
 from scrivo.locales import t, get_locale, set_locale, SUPPORTED_LANGUAGES
-from scrivo.widgets import AppBundleDragView, ShortcutField, packaged_app_bundle_path
-from scrivo import transcriber
+from scrivo.permission_guide import column, pinned, tint
+from scrivo.permission_panel import PermissionPanel
+from scrivo.tour_labels import tour
+from scrivo.widgets import ShortcutField, packaged_app_bundle_path
+from scrivo import switcher, transcriber
 
+
+TOUR_VERSION = 1
 
 # Window dimensions
 _WIDTH = 440
@@ -58,19 +67,23 @@ _FOOTER_H = 64
 
 # Step indices
 _WELCOME = 0
-_PERMISSIONS = 1
-_HOTKEY = 2
-_RETRACT = 3
-_MODEL = 4
+_HOTKEY = 1       # how it works, before asking for anything
+_PERMISSIONS = 2
+_MODEL = 3
+_READY = 4
 _NUM_STEPS = 5
+
+_ALL_STEPS = tuple(range(_NUM_STEPS))
+# Seen again from Settings: how it works, without access or the download.
+_REPLAY_STEPS = (_WELCOME, _HOTKEY, _READY)
 
 # SF Symbol shown in each step header.
 _STEP_SYMBOLS = {
     _WELCOME: "waveform",
     _PERMISSIONS: "lock",
     _HOTKEY: "keyboard",
-    _RETRACT: "arrow.uturn.backward",
     _MODEL: "lock.laptopcomputer",
+    _READY: "checkmark",
 }
 
 
@@ -83,6 +96,79 @@ class StepBadge(NSView):
         self.layer().setBackgroundColor_(
             NSColor.controlAccentColor().colorWithAlphaComponent_(0.10).CGColor()
         )
+
+
+class DictationDemo(NSView):
+    """Three tiles and a text field that act out one dictation, on a loop."""
+
+    @objc.python_method
+    def build(self):
+        self._phase = 0
+        self._timer = None
+        self.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        self._tiles, self._icons, self._captions = [], [], []
+        tile_w = (_CONTENT_W - 2 * 8) / 3
+        for name in ("keyboard", "waveform", "text.cursor"):
+            icon = form.symbol(name, NSColor.secondaryLabelColor(), 22)
+            icon.heightAnchor().constraintEqualToConstant_(28).setActive_(True)
+            caption = form.wrapping_label("", tile_w - 12, size=12, secondary=False)
+            caption.setAlignment_(NSTextAlignmentCenter)
+            body = column([icon, caption], 6)
+            body.setAlignment_(NSLayoutAttributeCenterX)
+            tile = tint(NSColor.labelColor(), 0.05, 10)
+            pinned(tile, body, 6, 11)
+            tile.widthAnchor().constraintEqualToConstant_(tile_w).setActive_(True)
+            self._tiles.append(tile)
+            self._icons.append(icon)
+            self._captions.append(caption)
+        row = form.hstack(self._tiles, spacing=8)
+        row.setAlignment_(NSLayoutAttributeTop)
+        for tile in self._tiles[1:]:
+            tile.heightAnchor().constraintEqualToAnchor_(self._tiles[0].heightAnchor()).setActive_(True)
+        self._text = form.label(tour("sample"), size=14)
+        field = tint(NSColor.labelColor(), 0.05, 8)
+        pinned(field, self._text, 12, 9)
+        field.widthAnchor().constraintEqualToConstant_(_CONTENT_W).setActive_(True)
+        self.setAccessibilityElement_(True)
+        self.setAccessibilityRole_("AXGroup")
+        return pinned(self, column([row, field], 8), 0, 0)
+
+    @objc.python_method
+    def set_keys(self, hold, key):
+        names = (tour("hold" if hold else "press"), tour("speak"),
+                 tour("release" if hold else "press_again"))
+        for caption, text in zip(self._captions, (f"{names[0]}\n{key}", *names[1:])):
+            caption.setStringValue_(text)
+        self.setAccessibilityLabel_(", ".join((f"{names[0]} {key}", *names[1:])))
+        self._draw()
+
+    @objc.python_method
+    def _draw(self):
+        # Without a timer (reduced motion) every step and the result stay lit.
+        for i, (tile, icon) in enumerate(zip(self._tiles, self._icons)):
+            lit = self._timer is None or i == self._phase
+            tile._color = NSColor.controlAccentColor() if lit else NSColor.labelColor()
+            tile._alpha = 0.16 if lit else 0.05
+            tile.setNeedsDisplay_(True)
+            icon.setContentTintColor_(
+                NSColor.controlAccentColor() if lit else NSColor.secondaryLabelColor())
+        self._text.setAlphaValue_(1.0 if self._timer is None or self._phase == 2 else 0.0)
+
+    def viewDidMoveToWindow(self):
+        if self._timer is not None:
+            self._timer.invalidate()
+            self._timer = None
+        if (self.window() is not None and not
+                NSWorkspace.sharedWorkspace().accessibilityDisplayShouldReduceMotion()):
+            self._phase = 0
+            self._timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+                1.5, self, "advance:", None, True)
+        self._draw()
+
+    @objc.typedSelector(b"v@:@")
+    def advance_(self, _):
+        self._phase = (self._phase + 1) % 3
+        self._draw()
 
 
 class OnboardingWindowController(NSObject):
@@ -102,11 +188,7 @@ class OnboardingWindowController(NSObject):
         self._permission_timer = None
         self._shortcut_field = None
         self._ptt_shortcut_field = None
-        self._mode_segmented = None
         self._mode_hint_label = None
-        self._retract_checkbox = None
-        self._retract_shortcut_field = None
-        self._retract_change_btn = None
         self._progress_bar = None
         self._progress_label = None
         self._size_label = None
@@ -115,10 +197,14 @@ class OnboardingWindowController(NSObject):
         self._download_btn = None
         self._load_retries = 0
         self._local_model_path = None
+        self._model_busy = False
+        self._demo = None
         self._lang_popup = None
-        self._acc_status = None
-        self._mic_status = None
-        self._app_drag_view = None
+        self._permissions = None
+        self._permissions_only = False
+        self._steps = _ALL_STEPS
+        self._shortcut_failed = False
+        self._finished = False
         self._build_window()
         return self
 
@@ -132,7 +218,7 @@ class OnboardingWindowController(NSObject):
             NSBackingStoreBuffered,
             False,
         )
-        self._window.setTitle_("Scrivo")
+        self._window.setTitle_(APP_NAME)
         self._window.setTitlebarAppearsTransparent_(True)
         self._window.setTitleVisibility_(NSWindowTitleHidden)
         self._window.setFrame_display_(frame, False)
@@ -142,6 +228,7 @@ class OnboardingWindowController(NSObject):
 
         root = self._window.contentView()
         self._content_height = root.bounds().size.height
+        self._title_height = self._window.frame().size.height - self._content_height
 
         # Step indicator (capsule pills) near the top.
         for _ in range(_NUM_STEPS):
@@ -188,13 +275,56 @@ class OnboardingWindowController(NSObject):
             self._next_btn.setFrameOrigin_((_WIDTH - _MARGIN - next_w, y))
 
     def show(self):
+        switcher.show(self)
         self._window.makeKeyAndOrderFront_(None)
         NSApp.activateIgnoringOtherApps_(True)
 
+    @objc.python_method
+    def showMicTest(self):
+        if self._step < _PERMISSIONS:
+            self._show_step(_PERMISSIONS)
+        if self._permissions is not None and self._permissions.access.mic == Mic.ALLOWED:
+            self._permissions.testClicked_(None)
+
+    @objc.python_method
+    def show_permissions(self, *, shortcut_failed=False):
+        """Restore only missing grants, including on a migrated Beta install."""
+        self._permissions_only = True
+        self._shortcut_failed = shortcut_failed
+        for dot in self._dots:
+            dot.setHidden_(True)
+        self._show_step(_PERMISSIONS)
+        self._window.center()
+        self.show()
+
+    @objc.python_method
+    def show_replay(self):
+        """Show the tour again to someone who is already set up."""
+        self._steps = _REPLAY_STEPS
+        while len(self._dots) > len(self._steps):
+            self._dots.pop().removeFromSuperview()
+        self._show_step(_WELCOME)
+        self._window.center()
+        self.show()
+
+    def windowDidBecomeKey_(self, notification):
+        if self._permissions is not None and not self._finished:
+            self._update_permission_status()
+
     def windowWillClose_(self, notification):
+        if self._permissions is not None:
+            self._permissions.close()
         if self._permission_timer:
             self._permission_timer.invalidate()
             self._permission_timer = None
+        if (self._step == _READY or self._steps is _REPLAY_STEPS) and not self._finished:
+            # Setup is done. The red button means "got it", not "quit".
+            self._finished = True
+            switcher.hide(self)
+            self._window.setDelegate_(None)
+            callback, self._on_complete = self._on_complete, None
+            callback()
+            return
         NSApp.terminate_(None)
 
     # --- Shared building blocks ---
@@ -263,8 +393,9 @@ class OnboardingWindowController(NSObject):
         stack.setAlignment_(NSLayoutAttributeCenterX)
         stack.setSpacing_(6.0)
 
-        stack.addArrangedSubview_(icon)
-        stack.setCustomSpacing_afterView_(10.0, icon)
+        if icon is not None:
+            stack.addArrangedSubview_(icon)
+            stack.setCustomSpacing_afterView_(10.0, icon)
         title = self._centered_text(title_text, title_size, NSFontWeightBold)
         self._step_title = title
         stack.addArrangedSubview_(title)
@@ -288,7 +419,15 @@ class OnboardingWindowController(NSObject):
             stack.centerXAnchor().constraintEqualToAnchor_(area.centerXAnchor()),
             stack.widthAnchor().constraintEqualToConstant_(_CONTENT_W),
         ])
+        self._stack = stack
         return stack
+
+    @objc.python_method
+    def _fit_content(self):
+        """Grow for long translations; never let text reach the footer."""
+        self._stack.layoutSubtreeIfNeeded()
+        needed = self._stack.fittingSize().height
+        self._fit_step(max(_HEIGHT, needed + self._title_height + _FOOTER_H + 52))
 
     @objc.python_method
     def _card(self, rows, footnote=None):
@@ -303,6 +442,8 @@ class OnboardingWindowController(NSObject):
     # --- Navigation ---
 
     def _show_step(self, step):
+        if self._permissions is not None:
+            self._permissions.close()
         self._step = step
         self._update_dots()
 
@@ -310,19 +451,13 @@ class OnboardingWindowController(NSObject):
         for sub in list(self._content_area.subviews()):
             sub.removeFromSuperview()
         self._lang_popup = None
-        self._mode_segmented = None
         self._shortcut_field = None
         self._ptt_shortcut_field = None
         self._mode_hint_label = None
-        self._retract_checkbox = None
-        self._retract_shortcut_field = None
-        self._retract_change_btn = None
-        self._acc_status = None
-        self._mic_status = None
-        self._app_drag_view = None
+        self._demo = None
+        self._permissions = None
 
-        # Stop permission timer if leaving permissions step
-        if step != _PERMISSIONS and self._permission_timer:
+        if self._permission_timer:
             self._permission_timer.invalidate()
             self._permission_timer = None
 
@@ -330,15 +465,17 @@ class OnboardingWindowController(NSObject):
             _WELCOME: self._build_welcome,
             _PERMISSIONS: self._build_permissions,
             _HOTKEY: self._build_hotkey,
-            _RETRACT: self._build_retract,
             _MODEL: self._build_model,
+            _READY: self._build_ready,
         }
         builders[step]()
+        self._fit_content()
         self._update_buttons()
 
     def _update_dots(self):
         n = len(self._dots)
-        widths = [22 if i == self._step else 7 for i in range(n)]
+        current = self._steps.index(self._step)
+        widths = [22 if i == current else 7 for i in range(n)]
         gap = 6
         total = sum(widths) + gap * (n - 1)
         x = (_WIDTH - total) / 2.0
@@ -349,9 +486,9 @@ class OnboardingWindowController(NSObject):
         for i, pill in enumerate(self._dots):
             w = widths[i]
             pill.setFrame_(NSMakeRect(_WIDTH - x - w if form.is_rtl() else x, y, w, 7))
-            if i == self._step:
+            if i == current:
                 color = accent
-            elif i < self._step:
+            elif i < current:
                 color = done
             else:
                 color = future
@@ -370,20 +507,26 @@ class OnboardingWindowController(NSObject):
         return None
 
     def _update_buttons(self):
-        self._back_btn.setHidden_(self._step == _WELCOME)
+        self._back_btn.setHidden_(
+            self._step in (_WELCOME, _READY) or self._permissions_only)
         self._back_btn.setTitle_(t("common.back"))
 
         labels = {
             _WELCOME: t("common.get_started"),
             _PERMISSIONS: t("common.next"),
             _HOTKEY: t("common.next"),
-            _RETRACT: t("common.next"),
-            _MODEL: t("common.done"),
+            _MODEL: t("common.next"),
+            _READY: t("common.done"),
         }
         title = labels[self._step]
         enabled = True
         if self._step == _PERMISSIONS:
-            enabled = self._all_permissions_granted()
+            access = self._permissions.access
+            enabled = access.mic == Mic.ALLOWED
+            if enabled and access.control != Control.ALLOWED:
+                title = label("open_settings")
+            elif self._permissions_only:
+                title = t("common.retry" if self._shortcut_failed else "common.done")
         elif self._step == _MODEL:
             action = self._model_action()
             if action == "download":
@@ -392,18 +535,34 @@ class OnboardingWindowController(NSObject):
                 title = t("common.retry")
             enabled = action is not None
         self._next_btn.setTitle_(title)
+        self._next_btn.setHidden_(self._step == _PERMISSIONS and not enabled)
         self._next_btn.setEnabled_(enabled)
         self._layout_footer()
 
     @objc.typedSelector(b"v@:@")
     def backClicked_(self, sender):
-        if self._step > _WELCOME:
-            self._show_step(self._step - 1)
+        if self._step > _WELCOME and not self._permissions_only:
+            self._show_step(self._steps[self._steps.index(self._step) - 1])
 
     @objc.typedSelector(b"v@:@")
     def nextClicked_(self, sender):
-        if self._step < _MODEL:
-            self._show_step(self._step + 1)
+        if self._finished:
+            return
+        if self._step == _PERMISSIONS:
+            self._update_permission_status()
+            if self._finished or self._permissions.access.mic != Mic.ALLOWED:
+                return
+            if not self._permissions.access.ready:
+                self._permissions.controlClicked_(sender)
+                return
+            if self._permissions_only:
+                self._finish()
+                return
+        if self._step == _READY:
+            self._finish()
+            return
+        if self._step != _MODEL:
+            self._show_step(self._steps[self._steps.index(self._step) + 1])
             return
         action = self._model_action()
         if action == "download":
@@ -411,14 +570,24 @@ class OnboardingWindowController(NSObject):
         elif action == "retry":
             self._retry_btn.sendAction_to_(self._retry_btn.action(), self)
         elif action == "done":
-            # Done — finish onboarding
             self._prefs.onboarding_completed = True
-            if self._permission_timer:
-                self._permission_timer.invalidate()
-                self._permission_timer = None
-            self._window.setDelegate_(None)
-            self._window.close()
-            self._on_complete()
+            self._prefs.tour_version = TOUR_VERSION
+            self._show_step(_READY)
+
+    def _finish(self):
+        if self._finished:
+            return
+        self._finished = True
+        if self._permissions is not None:
+            self._permissions.close()
+        if self._permission_timer:
+            self._permission_timer.invalidate()
+            self._permission_timer = None
+        self._window.setDelegate_(None)
+        self._window.close()
+        switcher.hide(self)
+        callback, self._on_complete = self._on_complete, None
+        callback()
 
     # --- Step 1: Welcome ---
 
@@ -443,19 +612,32 @@ class OnboardingWindowController(NSObject):
         self._lang_popup.setTarget_(self)
         self._lang_popup.setAction_("onboardingLanguageChanged:")
 
-        section, _ = self._card(
-            [form.row(t("onboarding.language.title"), self._lang_popup)]
-        )
-        spacer = NSView.alloc().init()
-        spacer.setTranslatesAutoresizingMaskIntoConstraints_(False)
-        spacer.heightAnchor().constraintEqualToConstant_(18.0).setActive_(True)
-        self._build_step(
+        features, _ = self._card([
+            self._feature("any", "text.cursor", NSColor.systemBlueColor()),
+            self._feature("private", "lock.fill", NSColor.systemGreenColor()),
+            self._feature("language", "globe", NSColor.systemOrangeColor()),
+        ])
+        cards = [features]
+        if self._steps is not _REPLAY_STEPS:  # Settings owns the language by then
+            section, _ = self._card(
+                [form.row(t("onboarding.language.title"), self._lang_popup)]
+            )
+            cards.append(section)
+        stack = self._build_step(
             self._app_icon(76),
-            "Scrivo",
+            APP_NAME,
             t("onboarding.welcome.subtitle"),
-            [spacer, section],
+            cards,
             title_size=28,
         )
+        stack.setCustomSpacing_afterView_(14.0, features)
+
+    @objc.python_method
+    def _feature(self, key, symbol, color):
+        limit = _CONTENT_W - 72
+        return form.row(
+            "", title_view=form.wrapping_label(tour(key), limit, size=13, secondary=False),
+            subtitle_view=form.wrapping_label(tour(key + ".sub"), limit), icon=(symbol, color))
 
     @objc.typedSelector(b"v@:@")
     def onboardingLanguageChanged_(self, sender):
@@ -473,134 +655,66 @@ class OnboardingWindowController(NSObject):
         self._back_btn.setTitle_(t("common.back"))
         self._show_step(self._step)
 
-    # --- Step 2: Permissions ---
-
-    def _all_permissions_granted(self):
-        ax_ok = ApplicationServices.AXIsProcessTrusted()
-        mic_ok = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
-            AVFoundation.AVMediaTypeAudio
-        ) == 3
-        return ax_ok and mic_ok
-
-    def _build_permissions(self):
-        acc_row, acc_check, acc_btn = self._permission_row(
-            t("onboarding.permissions.accessibility"),
-            t("onboarding.permissions.accessibility_desc"),
-            "openAccessibility:",
-        )
-        mic_row, mic_check, mic_btn = self._permission_row(
-            t("onboarding.permissions.microphone"),
-            t("onboarding.permissions.microphone_desc"),
-            "openMicrophonePrivacy:",
-        )
-        self._acc_status = (acc_check, acc_btn)
-        self._mic_status = (mic_check, mic_btn)
-        section, _ = self._card([acc_row, mic_row])
-        body = [section]
-
-        bundle_path = packaged_app_bundle_path()
-        self._settings_hint = self._centered_text(
-            t("onboarding.permissions.settings_hint"), 12.5, secondary=True
-        )
-        if bundle_path:
-            self._app_drag_view = (
-                AppBundleDragView.alloc()
-                .initWithFrame_bundlePath_accessibilityLabel_(
-                    NSMakeRect(0, 0, _CONTENT_W, 44),
-                    bundle_path,
-                    t("onboarding.permissions.drag_hint"),
-                )
-            )
-            self._app_drag_view.setTranslatesAutoresizingMaskIntoConstraints_(False)
-            NSLayoutConstraint.activateConstraints_([
-                self._app_drag_view.widthAnchor().constraintEqualToConstant_(_CONTENT_W),
-                self._app_drag_view.heightAnchor().constraintEqualToConstant_(44.0),
-            ])
-            body.append(self._app_drag_view)
-        body.append(self._settings_hint)
-
-        stack = self._build_step(
-            self._header_icon(_STEP_SYMBOLS[_PERMISSIONS]),
-            t("onboarding.permissions.title"),
-            t("onboarding.permissions.subtitle"),
-            body,
-        )
-        stack.setCustomSpacing_afterView_(14.0, section)
-
-        self._update_permission_status()
-        self._permission_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            2.0, self, "pollPermissions:", None, True
-        )
+    # --- Step 3: Permissions ---
 
     @objc.python_method
-    def _permission_row(self, title, subtitle, action):
-        check = form.symbol(
-            "checkmark.circle.fill", NSColor.systemGreenColor(), 16.0,
-            t("onboarding.permissions.granted"),
-        )
-        status = form.label(t("onboarding.permissions.granted"), size=12)
-        status.setTextColor_(NSColor.systemGreenColor())
-        check = form.hstack([check, status], spacing=4)
-        button = form.capsule(t("onboarding.permissions.allow"), self, action, "tint")
-        button.setTranslatesAutoresizingMaskIntoConstraints_(False)
-        trailing = form.hstack([check, button], spacing=0.0)
-        return form.row(title, trailing, subtitle=subtitle), check, button
-
-    def _update_permission_status(self):
-        if self._acc_status is None or self._mic_status is None:
+    def _fit_step(self, height):
+        frame = self._window.frame()
+        if abs(frame.size.height - height) < 1:
             return
-        ax_ok = bool(ApplicationServices.AXIsProcessTrusted())
-        mic_state = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
-            AVFoundation.AVMediaTypeAudio
-        )
-        mic_ok = mic_state == 3
-        self._acc_status[1].setTitle_(t("onboarding.permissions.open_settings"))
-        self._mic_status[1].setTitle_(t(
-            "onboarding.permissions.allow" if mic_state == 0 else "onboarding.permissions.open_settings"
-        ))
-        if self._app_drag_view is not None:
-            self._app_drag_view.setHidden_(ax_ok)
-        needs_settings = (not ax_ok and self._app_drag_view is None) or (
-            ax_ok and mic_state in (1, 2)
-        )
-        self._settings_hint.setHidden_(not needs_settings)
-        for granted, (check, button) in ((ax_ok, self._acc_status), (mic_ok, self._mic_status)):
-            check.setHidden_(not granted)
-            button.setHidden_(granted)
+        frame.origin.y += frame.size.height - height
+        frame.size.height = height
+        self._window.setFrame_display_(frame, False)
+        self._content_height = self._window.contentView().bounds().size.height
+        self._content_area.setFrame_(NSMakeRect(
+            0, _FOOTER_H, _WIDTH, self._content_height - _FOOTER_H - 32))
+        self._update_dots()
+
+    def _build_permissions(self):
+        self._permissions = PermissionPanel.alloc().init().build(
+            self, _CONTENT_W, shortcut_failed=self._shortcut_failed)
+        self._build_step(
+            self._header_icon(_STEP_SYMBOLS[_PERMISSIONS]),
+            t("onboarding.permissions.title"), None, [self._permissions.view])
+        self._update_permission_status()
+        self._permission_timer = NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            1.0, self, "pollPermissions:", None, True)
+
+    @objc.python_method
+    def _update_permission_status(self, *, force=False):
+        if self._permissions is None or self._finished:
+            return
+        before = self._permissions.access
+        if not self._permissions.refresh(force=force):
+            return
+        if (self._permissions_only and not self._shortcut_failed and before is not None
+                and not self._permissions.testing()
+                and not before.ready and self._permissions.access.ready):
+            # A returning user should be able to dictate straight away.
+            self._finish()
+            return
+        if (before is not None and before.control != Control.ALLOWED
+                and self._permissions.access.control == Control.ALLOWED
+                and self._window.isVisible()):
+            self.show()  # done in System Settings; carry on here
+        self._fit_content()
         self._update_buttons()
+
+    @objc.typedSelector(b"v@:@")
+    def permissionChanged_(self, panel):
+        if panel is self._permissions:
+            self._update_permission_status(force=True)
 
     @objc.typedSelector(b"v@:@")
     def pollPermissions_(self, timer):
         if self._step == _PERMISSIONS:
             self._update_permission_status()
 
-    @objc.typedSelector(b"v@:@")
-    def openAccessibility_(self, sender):
-        url = NSURL.URLWithString_(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        )
-        NSWorkspace.sharedWorkspace().openURL_(url)
-
-    @objc.typedSelector(b"v@:@")
-    def openMicrophonePrivacy_(self, sender):
-        status = AVFoundation.AVCaptureDevice.authorizationStatusForMediaType_(
-            AVFoundation.AVMediaTypeAudio
-        )
-        if status == 0:  # NotDetermined — trigger system dialog
-            AVFoundation.AVCaptureDevice.requestAccessForMediaType_completionHandler_(
-                AVFoundation.AVMediaTypeAudio, lambda granted: None
-            )
-        else:  # Denied/Restricted — open System Settings
-            url = NSURL.URLWithString_(
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
-            )
-            NSWorkspace.sharedWorkspace().openURL_(url)
-
-    # --- Step 3: Recording mode + hotkey ---
+    # --- Step 2: How it works, recording mode + hotkey ---
 
     def _build_hotkey(self):
-        self._mode_segmented = form.mode_picker(self)
-
+        # One way to record, so there is nothing to choose here. Settings has
+        # the other mode, and a mode picked there earlier is kept.
         self._shortcut_field = ShortcutField.alloc().initWithFrame_preferences_(
             NSMakeRect(0, 0, 100, 24), self._prefs
         )
@@ -623,40 +737,56 @@ class OnboardingWindowController(NSObject):
         keys = form.hstack([self._shortcut_field, self._ptt_shortcut_field])
 
         section, self._mode_hint_label = self._card(
-            [
-                form.row(t("settings.recording.mode"), self._mode_segmented),
-                form.row(t("settings.shortcut.title"), keys),
-            ],
+            [form.row(t("settings.shortcut.title"), keys)],
             footnote=" ",
         )
-        self._build_step(
-            self._header_icon(_STEP_SYMBOLS[_HOTKEY]),
-            t("onboarding.hotkey.title"),
-            t("onboarding.hotkey.subtitle"),
-            [section],
-        )
-        self._apply_onboarding_mode_ui()
-
-    @objc.typedSelector(b"v@:@")
-    def recordingModeChanged_(self, sender):
-        self._prefs.recording_mode = "hold" if sender.selectedSegment() == 1 else "toggle"
+        self._demo = DictationDemo.alloc().init().build()
+        stack = self._build_step(
+            None, tour("how"), tour("how.sub"), [self._demo, section])
+        stack.setCustomSpacing_afterView_(14.0, self._demo)
         self._apply_onboarding_mode_ui()
 
     def _apply_onboarding_mode_ui(self):
         hold = self._prefs.recording_mode == "hold"
-        if self._mode_segmented is not None:
-            self._mode_segmented.setSelectedSegment_(1 if hold else 0)
         if self._shortcut_field is not None:
             self._shortcut_field.setHidden_(hold)
         if self._ptt_shortcut_field is not None:
             self._ptt_shortcut_field.setHidden_(not hold)
         if self._mode_hint_label is not None:
-            hint = t("settings.recording.ptt_hint" if hold else "settings.recording.toggle_hint")
+            hint = tour("hands_free") if hold else t("settings.recording.toggle_hint")
             if get_locale() == "ko" and not hold:
                 key = self._shortcut_field.stringValue()
                 keys = "Option과 스페이스 바를 함께" if key == "⌥ Option  Space" else f"{key} 키를"
                 hint = f"{keys} 누르면 녹음이 시작됩니다.\n한 번 더 누르면 녹음이 끝납니다."
             self._mode_hint_label.setStringValue_(hint)
+        if self._demo is not None:
+            self._demo.set_keys(hold, self._active_key())
+
+    @objc.python_method
+    def _active_key(self):
+        """The recording shortcut by name, e.g. "⌥ Right Option"."""
+        hold = self._prefs.recording_mode == "hold"
+        if self._shortcut_field is not None:
+            field = self._ptt_shortcut_field if hold else self._shortcut_field
+            return str(field.stringValue())
+        keys = ("ptt_hotkey_keycode", "ptt_hotkey_modifiers") if hold else (
+            "hotkey_keycode", "hotkey_modifiers")
+        field = (ShortcutField.alloc()
+                 .initWithFrame_preferences_keycodeKey_modifiersKey_allowModifierOnly_(
+                     NSMakeRect(0, 0, 100, 24), self._prefs, *keys, hold))
+        field.show_key_names = True
+        field._update_display()
+        return str(field.stringValue())
+
+    # --- Step 6: Ready ---
+
+    def _build_ready(self):
+        hold = self._prefs.recording_mode == "hold"
+        subtitle = tour("ready.hold" if hold else "ready.press", key=self._active_key())
+        section, _ = self._card(
+            [self._feature("menu_bar", "menubar.rectangle", NSColor.systemBlueColor())])
+        self._build_step(
+            self._header_icon(_STEP_SYMBOLS[_READY]), tour("ready"), subtitle, [section])
 
     @objc.typedSelector(b"v@:@")
     def changeShortcut_(self, sender):
@@ -665,59 +795,7 @@ class OnboardingWindowController(NSObject):
         else:
             self._shortcut_field.startCapture()
 
-    # --- Step 4: Retract ---
-
-    def _build_retract(self):
-        self._retract_checkbox = form.switch(
-            self, "retractShortcutToggled:",
-            self._prefs.retract_last_dictation_enabled,
-        )
-        self._retract_shortcut_field = (
-            ShortcutField.alloc().initWithFrame_preferences_keycodeKey_modifiersKey_(
-                NSMakeRect(0, 0, 100, 24),
-                self._prefs,
-                "retract_hotkey_keycode",
-                "retract_hotkey_modifiers",
-            )
-        )
-        self._retract_shortcut_field.setTranslatesAutoresizingMaskIntoConstraints_(False)
-        section, _ = self._card(
-            [
-                form.row(
-                    t("onboarding.retract.enable"),
-                    self._retract_checkbox,
-                    subtitle=t("onboarding.retract.hint"),
-                ),
-                form.row(t("settings.shortcut.title"), self._retract_shortcut_field),
-            ]
-        )
-        self._build_step(
-            self._header_icon(_STEP_SYMBOLS[_RETRACT]),
-            t("onboarding.retract.title"),
-            t("onboarding.retract.subtitle"),
-            [section],
-        )
-        self._refresh_retract_controls()
-
-    @objc.typedSelector(b"v@:@")
-    def retractShortcutToggled_(self, sender):
-        self._prefs.retract_last_dictation_enabled = sender.state() == 1
-        self._refresh_retract_controls()
-
-    @objc.typedSelector(b"v@:@")
-    def changeRetractShortcut_(self, sender):
-        self._retract_shortcut_field.startCapture()
-
-    def _refresh_retract_controls(self):
-        enabled = bool(self._prefs.retract_last_dictation_enabled)
-        if self._retract_checkbox is not None:
-            self._retract_checkbox.setState_(1 if enabled else 0)
-        if self._retract_shortcut_field is not None:
-            self._retract_shortcut_field.setEnabled_(enabled)
-        if self._retract_change_btn is not None:
-            self._retract_change_btn.setEnabled_(enabled)
-
-    # --- Step 5: Model Download ---
+    # --- Step 4: Model Download ---
 
     def _build_model(self):
         name = form.label(
@@ -770,8 +848,19 @@ class OnboardingWindowController(NSObject):
         # If the model is already loaded (e.g. navigating back), reflect that.
         if transcriber.is_model_loaded():
             self._download_btn.setHidden_(True)
+            self._size_label.setStringValue_("")
             self._progress_label.setHidden_(False)
             self._progress_label.setStringValue_(t("onboarding.model.ready"))
+            return
+        # Already on this Mac, or on its way: nothing to ask for or wait on.
+        if self._model_busy:
+            self._show_model_progress()
+            return
+        if transcriber.is_model_cached(self._prefs.model_id):
+            self.downloadClicked_(None)
+            self._size_label.setStringValue_("")
+            self._progress_label.setStringValue_(t("onboarding.model.loading"))
+            return
 
         # Check model size in background
         threading.Thread(target=self._fetch_model_size, daemon=True).start()
@@ -801,6 +890,12 @@ class OnboardingWindowController(NSObject):
         self._details.setHidden_(True)
         self._size_label.setTextColor_(NSColor.secondaryLabelColor())
         self._size_label.setStringValue_(t("onboarding.model.downloading"))
+        self._show_model_progress()
+        self._model_busy = True
+        threading.Thread(target=self._do_download, daemon=True).start()
+
+    @objc.python_method
+    def _show_model_progress(self):
         self._download_btn.setHidden_(True)
         self._retry_btn.setHidden_(True)
         self._error_label.setHidden_(True)
@@ -810,7 +905,6 @@ class OnboardingWindowController(NSObject):
         self._progress_label.setHidden_(False)
         self._progress_label.setStringValue_(t("onboarding.model.downloading"))
         self._update_buttons()
-        threading.Thread(target=self._do_download, daemon=True).start()
 
     def _do_download(self):
         model_id = self._prefs.model_id
@@ -832,6 +926,7 @@ class OnboardingWindowController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def downloadFailed_(self, error_msg):
+        self._model_busy = False
         self._progress_bar.setHidden_(True)
         self._progress_label.setHidden_(True)
         # Exception messages can include local paths, URLs and tokens.
@@ -876,6 +971,7 @@ class OnboardingWindowController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def modelLoadFailed_(self, error_msg):
+        self._model_busy = False
         self._load_retries += 1
         self._progress_bar.setIndeterminate_(False)
         self._progress_bar.stopAnimation_(None)
@@ -898,6 +994,7 @@ class OnboardingWindowController(NSObject):
     def retryLoad_(self, sender):
         if self._local_model_path is None:
             return
+        self._model_busy = True
         self._retry_btn.setHidden_(True)
         self._error_label.setHidden_(True)
         self._progress_bar.setHidden_(False)
@@ -914,6 +1011,7 @@ class OnboardingWindowController(NSObject):
 
     @objc.typedSelector(b"v@:@")
     def modelLoadComplete_(self, _):
+        self._model_busy = False
         self._load_retries = 0
         self._progress_bar.setIndeterminate_(False)
         self._progress_bar.stopAnimation_(None)

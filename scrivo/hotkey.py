@@ -82,7 +82,7 @@ class HotkeyManager:
 
     def __init__(self, delegate):
         self._delegate = delegate
-        self._prefs = Preferences()
+        self._prefs = getattr(delegate, "_prefs", None) or Preferences()
         self._tap = None
         # Push-to-talk gesture state. Guarded by _ptt_lock because the tap
         # timer fires on its own thread while events arrive on the run loop.
@@ -248,6 +248,10 @@ class HotkeyManager:
             self._ptt_press_action = None
             self._cancel_reveal_timer()
 
+    @property
+    def available(self):
+        return self._tap is not None and bool(Quartz.CGEventTapIsEnabled(self._tap))
+
     def _setup_tap(self):
         self._tap = CGEventTapCreate(
             kCGSessionEventTap,
@@ -334,6 +338,7 @@ class HotkeyManager:
             self._enter_swallow_keycode = None
             return event
 
+
         if event_type == kCGEventKeyDown:
             self._retry_tap = False
 
@@ -398,7 +403,7 @@ class HotkeyManager:
                 if self._ptt_released(keycode):
                     return None
 
-        # --- Key-down handling shared by both modes (toggle hotkey, retract, ESC) ---
+        # --- Key-down handling shared by both modes (toggle hotkey, ESC) ---
         if event_type == kCGEventKeyDown:
             keycode = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
             flags = CGEventGetFlags(event)
@@ -412,22 +417,6 @@ class HotkeyManager:
                         daemon=True,
                     ).start()
                     return None
-
-            retract_enabled = self._prefs.retract_last_dictation_enabled
-            retract_keycode = self._prefs.retract_hotkey_keycode
-            retract_mods = self._prefs.retract_hotkey_modifiers
-
-            if (
-                retract_enabled
-                and keycode == retract_keycode
-                and (flags & MODIFIER_MASK) == retract_mods
-            ):
-                threading.Thread(
-                    target=self._delegate.retractLastDictation,
-                    daemon=True,
-                ).start()
-                return None
-
 
             # ESC (0x35) with no modifiers cancels recording
             if keycode == 0x35 and (flags & MODIFIER_MASK) == 0 and self._delegate._recording:

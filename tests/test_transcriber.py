@@ -180,12 +180,11 @@ class TestCustomWordsEcho(unittest.TestCase):
 
 
 class TestNumberHandling(unittest.TestCase):
-    def test_system_prompt_always_asks_for_digits(self):
-        from scrivo.transcriber import NUMBER_STYLE_HINT, _build_system_prompt
-        self.assertEqual(_build_system_prompt(""), NUMBER_STYLE_HINT)
-        prompt = _build_system_prompt("하늘, 물리학과")
-        self.assertTrue(prompt.startswith("Use the following spellings: 하늘, 물리학과\n"))
-        self.assertTrue(prompt.endswith(NUMBER_STYLE_HINT))
+    def test_system_prompt_carries_only_the_spellings(self):
+        from scrivo.transcriber import _build_system_prompt
+        self.assertIsNone(_build_system_prompt(""))
+        self.assertEqual(_build_system_prompt("하늘, 물리학과"),
+                         "Use the following spellings: 하늘, 물리학과")
 
     @patch("scrivo.transcriber._decode_audio", return_value=np.zeros(32000, dtype=np.float32))
     def test_transcribe_converts_numbers_and_records_timing(self, _decode):
@@ -200,9 +199,7 @@ class TestNumberHandling(unittest.TestCase):
             )
             prefs = MagicMock(max_tokens=10, custom_words="", asr_language="auto")
             self.assertEqual(t.transcribe(path, prefs), "키보드는 42만 원에 샀어")
-            self.assertEqual(
-                t._model.generate.call_args.kwargs["system_prompt"], t.NUMBER_STYLE_HINT
-            )
+            self.assertIsNone(t._model.generate.call_args.kwargs["system_prompt"])
             self.assertEqual(t.last_timing["audio_s"], 2.0)
             self.assertEqual(t.last_timing["tokens"], 12)
             self.assertEqual(

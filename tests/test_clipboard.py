@@ -17,11 +17,6 @@ class TestClipboardHelpers(unittest.TestCase):
             clipboard.kVK_ANSI_V, kCGEventFlagMaskCommand
         )
 
-    @patch("scrivo.clipboard._simulate_delete_backward")
-    def test_delete_selection_sends_one_delete(self, mock_delete):
-        clipboard.delete_selection()
-        mock_delete.assert_called_once_with(1)
-
 
 class TestPasteAndRestore(unittest.TestCase):
     def test_guard_stops_paste_and_restores_clipboard(self):

@@ -25,6 +25,8 @@ from mlx_audio.stt.utils import load_model  # noqa: E402
 
 from scrivo.korean_numbers import normalize_numbers  # noqa: E402
 from scrivo.preferences import Preferences, SAMPLE_RATE  # noqa: E402
+from scrivo.writing import WritingSession  # noqa: E402
+from scrivo.writing_preferences import WritingPreferences  # noqa: E402
 
 
 _model = None
@@ -33,9 +35,6 @@ _warmed_up = False
 # and the transcription that follows never race each other.
 _load_lock = threading.Lock()
 
-# Nudges the model toward digits. It only helps part of the time (real speech
-# still often comes back as "사십이만 원"), so korean_numbers does the rest.
-NUMBER_STYLE_HINT = "Write numbers as Arabic digits (e.g. 42만 원, 3시 30분, 12%)."
 
 # Stage timings (ms) of the most recent transcribe() call, for the timing log.
 last_timing: dict = {}
@@ -170,19 +169,20 @@ def is_custom_words_echo(text: str, custom_words: str) -> bool:
     if not norm_text:
         return False
     # Full list, or any contiguous run of at least two listed words.
-    for i in range(len(words)):
-        for j in range(i + 2, len(words) + 1):
-            if norm_text == _normalize_for_echo("".join(words[i:j])):
+    normalized = [_normalize_for_echo(word) for word in words]
+    for i in range(len(normalized) - 1):
+        offset = 0
+        for j in range(i, len(normalized)):
+            if not norm_text.startswith(normalized[j], offset):
+                break
+            offset += len(normalized[j])
+            if offset == len(norm_text) and j > i:
                 return True
     return False
 
 
-def _build_system_prompt(custom_words: str) -> str:
-    parts = []
-    if custom_words:
-        parts.append(f"Use the following spellings: {custom_words}")
-    parts.append(NUMBER_STYLE_HINT)
-    return "\n".join(parts)
+def _build_system_prompt(custom_words: str) -> str | None:
+    return f"Use the following spellings: {custom_words}" if custom_words else None
 
 
 def warm_up():
@@ -245,9 +245,10 @@ def _generation_options(prefs: Preferences) -> dict:
     return options
 
 
-def _postprocess(text: str, prefs: Preferences, timing: dict) -> str:
-    """Echo filter and number formatting; records `timing` as last_timing."""
+def _postprocess(text: str, prefs: Preferences, timing: dict, audio=None) -> str:
+    """Apply final-only effects once, with a shared local timing breakdown."""
     started = time.perf_counter()
+    recognized = text
     custom_words = prefs.custom_words.strip()
     if custom_words and is_custom_words_echo(text, custom_words):
         # Qwen3-ASR parrots the spelling hint back when the audio has no
@@ -255,21 +256,33 @@ def _postprocess(text: str, prefs: Preferences, timing: dict) -> str:
         # user said, so treat it as an empty result.
         print("Dropped transcription that merely echoed the custom words.")
         text = ""
-    else:
+    elif not (isinstance(prefs, WritingSession) and prefs.protected):
         try:
             text = normalize_numbers(text)
         except Exception as e:  # never lose the transcript over a formatting rule
             print(f"Number normalization skipped: {e}")
     timing["numbers_ms"] = (time.perf_counter() - started) * 1000 if text else 0.0
+    if text and isinstance(prefs, WritingSession):
+        started = time.perf_counter()
+        text = prefs.finish(text, audio, recognized=recognized)
+        timing["writing_ms"] = (time.perf_counter() - started) * 1000
     last_timing.clear()
     last_timing.update(timing)
     return text
 
 
-def transcribe_audio(audio: np.ndarray, prefs: Preferences = None) -> str:
-    """One-shot transcription of 16 kHz float32 audio (no temp file)."""
+def _for_dictation(prefs):
+    """Share the app's final pass with standalone and WAV transcription."""
     if prefs is None:
         prefs = Preferences()
+    if isinstance(prefs, WritingPreferences):
+        return WritingSession(prefs)
+    return prefs
+
+
+def transcribe_audio(audio: np.ndarray, prefs: Preferences = None) -> str:
+    """One-shot transcription of 16 kHz float32 audio (no temp file)."""
+    prefs = _for_dictation(prefs)
     t0 = time.perf_counter()
     result = _model.generate(audio, **_generation_options(prefs))
     tokens = getattr(result, "generation_tokens", None)
@@ -279,7 +292,7 @@ def transcribe_audio(audio: np.ndarray, prefs: Preferences = None) -> str:
         "generate_ms": (time.perf_counter() - t0) * 1000,
         "tokens": tokens if isinstance(tokens, int) else None,
     }
-    return _postprocess(result.text.strip(), prefs, timing)
+    return _postprocess(result.text.strip(), prefs, timing, audio)
 
 
 # How long finish() waits for the text beyond the length of the recording.
@@ -330,7 +343,7 @@ class LiveTranscription:
         """`snapshot()` returns (int16 samples, sample rate) recorded so far,
         or None. `seconds()`, if given, is a cheap way to ask how much that
         is, so the audio is only copied when a pass is actually due."""
-        self._prefs = prefs
+        self._prefs = _for_dictation(prefs)
         self._snapshot = snapshot
         self._seconds = seconds
         self._released = threading.Event()
@@ -504,7 +517,7 @@ class LiveTranscription:
             background_ms=self.background_ms,
             handover_ms=handover_ms,
         )
-        self._text = _postprocess(text, self._prefs, timing)
+        self._text = _postprocess(text, self._prefs, timing, audio)
         self._done.set()
 
 
@@ -515,9 +528,7 @@ def transcribe(raw_wav_path: str, prefs: Preferences = None) -> str:
     miniaudio decodes and resamples the WAV to 16 kHz mono, so no external
     ffmpeg or SciPy runtime is needed. Cleans up the temp file after processing.
     """
-    if prefs is None:
-        prefs = Preferences()
-
+    prefs = _for_dictation(prefs)
     try:
         kwargs = _generation_options(prefs)
         t0 = time.perf_counter()
@@ -532,7 +543,7 @@ def transcribe(raw_wav_path: str, prefs: Preferences = None) -> str:
             "generate_ms": (t_generate - t_decode) * 1000,
             "tokens": tokens if isinstance(tokens, int) else None,
         }
-        return _postprocess(result.text.strip(), prefs, timing)
+        return _postprocess(result.text.strip(), prefs, timing, audio)
     finally:
         try:
             os.unlink(raw_wav_path)

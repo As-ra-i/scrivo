@@ -94,24 +94,23 @@ class TestSoundPopupActions(unittest.TestCase):
 
 class TestMicrophoneRefresh(unittest.TestCase):
     def test_scan_is_deferred_coalesced_and_ignored_after_close(self):
-        controller = SettingsWindowController.alloc().init()
-        controller._mic_request = None
-        controller._custom_words_field = None
-        controller._permission_timer = None
-        controller._mic_popup = MagicMock()
-        with (patch("scrivo.settings.threading.Thread") as worker,
-              patch("scrivo.settings.list_input_devices", return_value=[]) as scan,
-              patch("scrivo.settings.get_default_input_device", return_value=None),
-              patch("scrivo.settings.NSOperationQueue") as queue):
-            controller._populate_mics()
-            controller._populate_mics()
+        from scrivo.mic_card import MicrophoneCard
+        from scrivo.permissions import Mic
+        controller = MicrophoneCard.alloc().init().build(MagicMock())
+        controller.popup = MagicMock()
+        with (patch("scrivo.mic_card.threading.Thread") as worker,
+              patch("scrivo.mic_card.permissions.microphone", return_value=Mic.ALLOWED),
+              patch("scrivo.mic_card.scan_inputs", return_value=([], None)) as scan,
+              patch("scrivo.mic_card.NSOperationQueue") as queue):
+            controller.show()
+            controller.show()
             worker.assert_called_once()
             scan.assert_not_called()
             worker.call_args.kwargs["target"]()
             scan.assert_called_once()
-            controller.windowWillClose_(None)
+            controller.hide()
             queue.mainQueue().addOperationWithBlock_.call_args.args[0]()
-            controller._mic_popup.removeAllItems.assert_not_called()
+            controller.popup.removeAllItems.assert_not_called()
 
 
 class TestCustomWordsHelpers(unittest.TestCase):

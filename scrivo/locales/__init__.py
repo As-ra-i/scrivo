@@ -3,6 +3,7 @@
 import importlib
 
 from Foundation import NSLocale
+from scrivo import APP_NAME, IS_BETA
 
 # (locale_code, native_name) — 14 languages supported by Qwen3-ASR
 SUPPORTED_LANGUAGES = [
@@ -107,6 +108,8 @@ def t(key: str, **kwargs) -> str:
     # Missing key: return key itself
     if result is None:
         return key
+    if IS_BETA and key != "settings.custom_words.placeholder":
+        result = result.replace("Scrivo", APP_NAME)
     if kwargs:
         try:
             return result.format(**kwargs)

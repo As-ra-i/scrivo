@@ -20,7 +20,6 @@ from scrivo.preferences import CLIPBOARD_RESTORE_DELAY
 _swap_lock = threading.Lock()
 
 kVK_ANSI_V = 0x09
-kVK_Delete = 0x33
 
 
 def backup() -> list:
@@ -77,11 +76,6 @@ def _simulate_cmd_v():
     _post_keypress(kVK_ANSI_V, kCGEventFlagMaskCommand)
 
 
-def _simulate_delete_backward(repeat_count: int):
-    for _ in range(max(0, repeat_count)):
-        _post_keypress(kVK_Delete)
-
-
 def copy_text(text):
     with _swap_lock:
         _set_text(text)
@@ -120,8 +114,3 @@ def paste_and_restore(text: str, after_paste=None, guard=None):
             # otherwise the user's fresh copy would be silently overwritten.
             if ours is None or NSPasteboard.generalPasteboard().changeCount() == ours:
                 restore(saved)
-
-
-def delete_selection():
-    """Delete the current selection with a single Delete keypress."""
-    _simulate_delete_backward(1)

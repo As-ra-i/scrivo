@@ -1,6 +1,7 @@
 """Session-only dictation history and macOS focus checks."""
 from collections import deque
 from dataclasses import dataclass
+import os
 import threading
 import time
 
@@ -11,6 +12,8 @@ import Quartz
 
 from scrivo.clipboard import copy_text
 from scrivo.locales import t
+from scrivo.profiles import group_for
+from scrivo.samples import secure_input
 
 
 def _read(element, key):
@@ -39,16 +42,28 @@ class Target:
     role: str | None = None
     paseo: bool = False
     editable: bool = False
+    bundle_id: str = ""
+    number: int | None = None  # the front window as the window server sees it
 
     @property
     def accepts_input(self):
         return not self.paseo or (self.editable and self.role in _EDITORS and self.field is not None)
 
     def matches(self, current, *, explicit=False):
-        if current is None or self.app != current.app or self.window != current.window:
+        if current is None or self.app != current.app:
+            return False
+        hidden = self.field is None and self.role == "AXApplication" and not self.paseo
+        # An app that answers slowly names its window one time and not the next.
+        if self.window != current.window and not (
+                hidden and self.number is not None and self.number == current.number):
             return False
         if not self.accepts_input or not current.accepts_input:
             return False
+        if hidden:
+            # Chrome and apps built on it publish no focus until asked. The same
+            # window is all there is to know, and holding every dictation there
+            # would be worse. A field that has appeared since must be an editor.
+            return current.field is None or current.role in _EDITORS
         if self.role != current.role or self.field != current.field:
             return False
         if self.selection is not None and current.selection is not None:
@@ -58,41 +73,16 @@ class Target:
         return explicit or self.role in _EDITORS
 
 
+def _electron(app):
+    """An app that publishes its fields on request. Editors for code react badly."""
+    url = app.bundleURL()
+    return (url is not None and group_for(str(app.bundleIdentifier() or "")) != "code"
+            and os.path.isdir(os.path.join(
+                str(url.path()), "Contents/Frameworks/Electron Framework.framework")))
+
+
 def _utf16_len(text):
     return len(text.encode("utf-16-le")) // 2
-
-
-def select_for_retract(target, text):
-    """Select ``text`` right before the caret, if it is still the dictation.
-
-    Retracting is only safe when the field the dictation went into is still
-    focused, nothing is selected, and the characters just before the caret are
-    exactly the pasted text. Only that span is read, never the rest of the
-    field. Returns True once the span is selected; the caller then deletes it.
-    """
-    if target is None or target.field is None or not text:
-        return False
-    current = capture()
-    if current is None or current.field is None:
-        return False
-    if current.app != target.app or current.window != target.window or current.field != target.field:
-        return False
-    if current.selection is None or current.selection[1] != 0:
-        return False
-    length = _utf16_len(text)
-    start = current.selection[0] - length
-    if start < 0:
-        return False
-    span = AX.AXValueCreate(AX.kAXValueCFRangeType, (start, length))
-    error, before = AX.AXUIElementCopyParameterizedAttributeValue(
-        current.field, "AXStringForRange", span, None)
-    if error or before is None or str(before) != text:
-        return False
-    if AX.AXUIElementSetAttributeValue(current.field, "AXSelectedTextRange", span):
-        return False
-    value = _read(current.field, "AXSelectedTextRange")
-    ok, selected = AX.AXValueGetValue(value, AX.kAXValueCFRangeType, None) if value is not None else (False, None)
-    return bool(ok) and tuple(selected) == (start, length)
 
 
 def _front_window(pid):
@@ -136,10 +126,11 @@ def capture(*, prepare=False, click=None, require_editor=False):
         if front is None:
             return None
         pid = front.processIdentifier()
-        paseo = front.bundleIdentifier() == "sh.paseo.desktop"
+        bundle_id = str(front.bundleIdentifier() or "")
+        paseo = bundle_id == "sh.paseo.desktop"
         app = AX.AXUIElementCreateApplication(pid)
         AX.AXUIElementSetMessagingTimeout(app, 0.2)
-        if paseo and prepare and not _read(app, "AXManualAccessibility"):
+        if prepare and (paseo or _electron(front)) and not _read(app, "AXManualAccessibility"):
             # Electron populates its AX tree asynchronously after this request.
             AX.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
         window = _front_window(pid) if paseo else None
@@ -155,8 +146,12 @@ def capture(*, prepare=False, click=None, require_editor=False):
             if field is not None and AX.AXUIElementGetPid(field, None) != (0, pid):
                 return None
         if field is None:
-            return Target(pid, window, None, None, "AXApplication", paseo)
-        if _read(field, "AXSubrole") == "AXSecureTextField":
+            if not paseo and secure_input():
+                return None  # Possibly a password field in an app that hides it.
+            return Target(pid, window, None, None, "AXApplication", paseo, bundle_id=bundle_id,
+                          number=_front_window(pid))
+        if (_read(field, "AXSubrole") == "AXSecureTextField"
+                or _read(field, "AXProtectedContent") is True):
             return None
         role = _read(field, "AXRole")
         selection = None
@@ -170,7 +165,8 @@ def capture(*, prepare=False, click=None, require_editor=False):
             return None
         if click is not None and (not editable or not _hit_editor(field, click)):
             return None
-        return Target(pid, window, field, selection, role, paseo, editable)
+        return Target(pid, window, field, selection, role, paseo, editable, bundle_id,
+                      None if paseo else _front_window(pid))
     except Exception:
         return None
 
@@ -187,10 +183,23 @@ class PendingClick:
         return time.monotonic() < self.deadline
 
     def accepts(self, current):
+        same_window = (self.origin.window == current.window
+                       or (self.origin.number is not None and self.origin.number == current.number)) if current is not None else False
         return (self.active() and current is not None and current.editable
                 and current.role in _EDITORS and current.field is not None
-                and self.origin.app == current.app and self.origin.window == current.window
+                and self.origin.app == current.app and same_window
                 and (current.selection is None or current.selection[1] == 0))
+
+
+def _cleared_stale(target, current):
+    """Chrome and Electron can report a pre-send caret for ~150 ms after clearing."""
+    return (target is not None and current is not None
+            and target.field is not None and current.field == target.field
+            and target.app == current.app and target.window == current.window
+            and target.role == current.role
+            and target.selection is not None and target.selection[0] > 0 and target.selection[1] == 0
+            and current.selection == (0, 0)
+            and _read(current.field, "AXNumberOfCharacters") == 0)
 
 
 class RecordingFocus:
@@ -218,6 +227,8 @@ class RecordingFocus:
         if (self.target is None and current is not None and current.accepts_input
                 and current.app == self.origin.app and current.window == self.origin.window):
             self.target = current
+        elif _cleared_stale(self.target, current):
+            self.target = current
         self.needs_focus = self.target is None or not self.target.matches(current)
 
     def _watch(self):
@@ -225,6 +236,8 @@ class RecordingFocus:
             self.origin = capture(prepare=True)
             if self.origin is None or not self.origin.paseo:
                 self.target = self.origin
+                self._ready.set()
+                self._settle_non_paseo()
                 return
             self._observe(self.origin)
             while not self._stop.wait(0.25):
@@ -234,6 +247,29 @@ class RecordingFocus:
                         self._observe(current)
         finally:
             self._ready.set()
+
+    def _settle_non_paseo(self):
+        """Pick up an async Electron editor or a cleared pre-send caret."""
+        target = self.target
+        if target is None:
+            return
+        hidden = target.field is None and target.role == "AXApplication"
+        stale_caret = (target.field is not None and target.selection is not None
+                       and target.selection[0] > 0 and target.selection[1] == 0)
+        if not hidden and not stale_caret:
+            return
+        if self._stop.wait(0.18):
+            return
+        with objc.autorelease_pool():
+            current = capture()
+        if current is None or self._stop.is_set() or current.app != target.app:
+            return
+        same_window = (current.window == target.window
+                       or (target.number is not None and target.number == current.number))
+        if hidden and same_window and current.field is not None and current.role in _EDITORS:
+            self.target = current
+        elif _cleared_stale(target, current):
+            self.target = current
 
 
 class RecentMenu(NSObject):

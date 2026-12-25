@@ -31,6 +31,9 @@ pyobjc-framework-Cocoa==12.1
 pyobjc-framework-ServiceManagement==12.1
 pyobjc-framework-ApplicationServices==12.1
 pyobjc-framework-AVFoundation==12.1
+pyobjc-framework-CoreAudio==12.1
+pyobjc-framework-Security==12.1
+cryptography==51.0.1
 
 # Release builds always go through scripts/build.sh and PyInstaller.
 pyinstaller==6.19.0

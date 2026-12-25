@@ -7,7 +7,8 @@ from scrivo.locales import t
 
 
 class Caption:
-    def __init__(self, owner):
+    def __init__(self, owner, actions=(("overlay.close", "closeHeld:"), ("overlay.copy", "copyHeld:")),
+                 label=t):
         self.panel = A.NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
             A.NSMakeRect(0, 0, 360, 72), A.NSWindowStyleMaskNonactivatingPanel,
             A.NSBackingStoreBuffered, False)
@@ -34,14 +35,15 @@ class Caption:
         self.focus_hint = A.NSTextField.labelWithString_(t("overlay.focus_hint"))
         self.focus_hint.setFont_(A.NSFont.systemFontOfSize_weight_(12, A.NSFontWeightMedium))
         self.focus_hint.setAlignment_(A.NSTextAlignmentCenter)
+        self.focus_hint.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
+        self._input_hint = None
         self.focus_hint.setHidden_(True)
         root.addSubview_(self.focus_hint)
         self.needs_focus = False
         right = 354
         buttons = []
-        for title, action in [(t("overlay.close"), "closeHeld:"),
-                              (t("overlay.copy"), "copyHeld:")]:
-            button = A.NSButton.buttonWithTitle_target_action_(title, owner, action)
+        for title, action in actions:
+            button = A.NSButton.buttonWithTitle_target_action_(label(title), owner, action)
             button.sizeToFit()
             btn_w = max(56, int(button.frame().size.width) + 4)
             right -= btn_w
@@ -49,12 +51,14 @@ class Caption:
             right -= 4
             root.addSubview_(button)
             buttons.append(button)
-        self.hint.setFrame_(A.NSMakeRect(16, 15, max(80, right - 20), 18))
+        self.hint.setFrame_(A.NSMakeRect(16, 15, max(0, right - 20), 18))
+        self.hint.setLineBreakMode_(A.NSLineBreakByTruncatingTail)
         self.controls.extend(reversed(buttons))
         self.text = ""
 
     def hide(self):
         self.panel.orderOut_(None)
+        self._input_hint = None
         self.needs_focus = False
         self.text = ""
         self.body.setStringValue_("")
@@ -65,13 +69,15 @@ class Caption:
         self.panel.setFrameOrigin_((frame.origin.x + (frame.size.width - width) / 2,
                                     frame.origin.y + (0 if held else frame.size.height + 9)))
 
-    def show(self, pill, text, held=False, needs_focus=False):
-        if not held and self.text == text and self.needs_focus == needs_focus:
+    def show(self, pill, text, held=False, needs_focus=False, input_hint=None):
+        if (not held and self.text == text and self.needs_focus == needs_focus
+                and self._input_hint == input_hint):
             return
         if not text and not needs_focus:
             self.hide()
             return
         previous = self.text or self.needs_focus
+        self._input_hint = input_hint
         self.needs_focus = needs_focus
         self.text = text
         for control in self.controls:
@@ -100,6 +106,8 @@ class Caption:
         self.focus_hint.setHidden_(not needs_focus)
         self.body.setHidden_(not text)
         if needs_focus:
+            self.focus_hint.setStringValue_(input_hint or t("overlay.focus_hint"))
+            width = max(width, min(348, self.focus_hint.intrinsicContentSize().width + 32))
             self.focus_hint.setTextColor_(ink)
             self.focus_hint.setFrame_(A.NSMakeRect(8, 7, width - 16, 18))
         offset = 40 if held else (22 if needs_focus else 0)
