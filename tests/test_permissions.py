@@ -86,6 +86,20 @@ class PermissionChecks(unittest.TestCase):
             self.assertTrue(permissions.open_control())
             self.assertEqual(ax.AXIsProcessTrustedWithOptions.call_count, 1)
 
+    def test_stale_control_entries_are_dropped_only_for_the_installed_app(self):
+        with (patch.object(permissions, "NSBundle") as bundle,
+              patch.object(permissions.subprocess, "run") as run):
+            current = bundle.mainBundle.return_value.bundleIdentifier
+            current.return_value = "org.python.python"
+            permissions.forget_stale_control()
+            run.assert_not_called()
+            current.return_value = permissions.APP_BUNDLE_IDENTIFIER
+            permissions.forget_stale_control()
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertIn(["/usr/bin/tccutil", "reset", "AccessibilityPerTarget",
+                           permissions.APP_BUNDLE_IDENTIFIER], commands)
+            self.assertFalse({"Microphone", "All"} & {c[2] for c in commands})
+
     def test_deep_link_fallback_and_manual_path(self):
         with patch.object(permissions, "NSWorkspace") as ws:
             op = ws.sharedWorkspace.return_value.openURL_

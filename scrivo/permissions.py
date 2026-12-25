@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import Enum, IntEnum, auto
 from functools import lru_cache
+import subprocess
 
 import ApplicationServices as AX
 import AVFoundation as AV
@@ -10,6 +11,7 @@ import objc
 from AppKit import NSWorkspace
 from Foundation import NSBundle, NSOperationQueue, NSProcessInfo, NSURL
 
+from scrivo import APP_BUNDLE_IDENTIFIER
 from scrivo.locales import t
 
 
@@ -116,11 +118,35 @@ def _open_privacy(anchor):
     return False
 
 
+# Every list that can hold this app's control consent. Never the microphone.
+_CONTROL_SERVICES = tuple(name + kind for name in ("Accessibility", "PostEvent", "ListenEvent")
+                          for kind in ("", "PerTarget"))
+
+
+def forget_stale_control():
+    """Drop an entry left by a copy signed differently.
+
+    macOS keeps listing it but never applies it to this app, and adding the app
+    again doesn't replace it. Only call this while control is missing, when no
+    entry of ours is doing anything.
+    """
+    bundle = NSBundle.mainBundle()
+    if bundle is None or str(bundle.bundleIdentifier() or "") != APP_BUNDLE_IDENTIFIER:
+        return  # a source run must not reset the installed app's consent
+    for service in _CONTROL_SERVICES:
+        try:
+            subprocess.run(["/usr/bin/tccutil", "reset", service, APP_BUNDLE_IDENTIFIER],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return
+
+
 def open_control():
     if not AX.AXIsProcessTrusted():
         # Asking is what puts this app on the list: with a switch through
         # 27.2, under Recently Requested from 27.3. Without it the pane opens
         # with nothing to turn on. 27.3 may show no prompt of its own.
+        forget_stale_control()
         AX.AXIsProcessTrustedWithOptions({AX.kAXTrustedCheckOptionPrompt: True})
     return _open_privacy("Accessibility")
 
